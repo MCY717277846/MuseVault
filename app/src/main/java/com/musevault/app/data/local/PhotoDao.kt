@@ -1,0 +1,77 @@
+package com.musevault.app.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface PhotoDao {
+
+    @Transaction
+    @Query("SELECT * FROM photos ORDER BY createdAt DESC")
+    fun observeAllPhotos(): Flow<List<PhotoWithTags>>
+
+    @Transaction
+    @Query(
+        """
+        SELECT DISTINCT p.* FROM photos p
+        LEFT JOIN photo_tags t ON p.id = t.photoId
+        WHERE (:tag IS NULL OR EXISTS (
+            SELECT 1 FROM photo_tags pt WHERE pt.photoId = p.id AND pt.tag = :tag
+        ))
+          AND (:colorFamily IS NULL OR p.colorFamily = :colorFamily)
+          AND (:collection IS NULL OR p.collection = :collection)
+          AND (:likedOnly = 0 OR p.liked = 1)
+          AND (:keyword IS NULL OR :keyword = ''
+               OR p.title LIKE '%' || :keyword || '%'
+               OR p.note LIKE '%' || :keyword || '%'
+               OR p.exifParams LIKE '%' || :keyword || '%'
+               OR p.cameraModel LIKE '%' || :keyword || '%'
+               OR p.collection LIKE '%' || :keyword || '%'
+               OR t.tag LIKE '%' || :keyword || '%')
+        ORDER BY p.createdAt DESC
+        """
+    )
+    fun observeFilteredPhotos(
+        tag: String?,
+        colorFamily: String?,
+        collection: String?,
+        likedOnly: Boolean,
+        keyword: String?
+    ): Flow<List<PhotoWithTags>>
+
+    @Query("SELECT DISTINCT tag FROM photo_tags ORDER BY tag ASC")
+    fun observeAllTags(): Flow<List<String>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPhoto(photo: PhotoEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTags(tags: List<PhotoTagEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTag(tag: PhotoTagEntity)
+
+    @Transaction
+    suspend fun insertPhotoWithTags(photo: PhotoEntity, tags: List<String>) {
+        insertPhoto(photo)
+        if (tags.isNotEmpty()) {
+            insertTags(tags.distinct().map { PhotoTagEntity(photo.id, it) })
+        }
+    }
+
+    @Query("UPDATE photos SET liked = :liked WHERE id = :photoId")
+    suspend fun updateLiked(photoId: String, liked: Boolean)
+
+    @Query("UPDATE photos SET note = :note WHERE id = :photoId")
+    suspend fun updateNote(photoId: String, note: String)
+
+    @Query("DELETE FROM photo_tags WHERE photoId = :photoId AND tag = :tag")
+    suspend fun deleteTag(photoId: String, tag: String)
+
+    @Query("DELETE FROM photos WHERE id = :photoId")
+    suspend fun deletePhotoById(photoId: String)
+}

@@ -1,0 +1,146 @@
+package com.musevault.app.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CollectionsBookmark
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.musevault.app.ui.theme.MuseVaultTheme
+
+enum class MainTab { GALLERY, COLLECTIONS }
+
+@Composable
+fun FloatingBottomNav(
+    activeTab: MainTab,
+    onSelectTab: (MainTab) -> Unit,
+    onImportClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MuseVaultTheme.colors
+
+    Box(
+        modifier = modifier
+            .navigationBarsPadding()
+            .padding(bottom = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .shadow(
+                    elevation = if (colors.isDark) 20.dp else 10.dp,
+                    shape = RoundedCornerShape(999.dp),
+                    ambientColor = Color.Black.copy(alpha = 0.45f),
+                    spotColor = Color.Black.copy(alpha = 0.45f)
+                )
+                .clip(RoundedCornerShape(999.dp))
+                .background(colors.glass)
+                .border(1.dp, colors.border, RoundedCornerShape(999.dp))
+                .padding(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            NavTabItem(
+                label = "画廊",
+                icon = Icons.Outlined.Dashboard,
+                selected = activeTab == MainTab.GALLERY,
+                onClick = { onSelectTab(MainTab.GALLERY) }
+            )
+            NavTabItem(
+                label = "策展",
+                icon = Icons.Outlined.CollectionsBookmark,
+                selected = activeTab == MainTab.COLLECTIONS,
+                onClick = { onSelectTab(MainTab.COLLECTIONS) }
+            )
+            Box(
+                modifier = Modifier
+                    .padding(start = 2.dp)
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(colors.primaryButtonBg)
+                    .clickable(onClick = onImportClick),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "快速入库",
+                    tint = colors.primaryButtonText,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavTabItem(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = MuseVaultTheme.colors
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) colors.navActiveBg else Color.Transparent,
+        label = "navTabBg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) colors.textPrimary else colors.textSecondary,
+        label = "navTabContent"
+    )
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bgColor)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = contentColor,
+            modifier = Modifier.size(17.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            color = contentColor,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            letterSpacing = 0.4.sp
+        )
+    }
+}
