@@ -31,6 +31,7 @@ interface PhotoDao {
                OR p.exifParams LIKE '%' || :keyword || '%'
                OR p.cameraModel LIKE '%' || :keyword || '%'
                OR p.collection LIKE '%' || :keyword || '%'
+               OR p.paletteHexes LIKE '%' || :keyword || '%'
                OR t.tag LIKE '%' || :keyword || '%')
         ORDER BY p.createdAt DESC
         """
@@ -69,9 +70,46 @@ interface PhotoDao {
     @Query("UPDATE photos SET note = :note WHERE id = :photoId")
     suspend fun updateNote(photoId: String, note: String)
 
+    @Query("UPDATE photos SET title = :title WHERE id = :photoId")
+    suspend fun updateTitle(photoId: String, title: String)
+
+    @Query("UPDATE photos SET collection = :collection WHERE id = :photoId")
+    suspend fun updateCollection(photoId: String, collection: String)
+
     @Query("DELETE FROM photo_tags WHERE photoId = :photoId AND tag = :tag")
     suspend fun deleteTag(photoId: String, tag: String)
 
+    @Query("DELETE FROM photo_tags WHERE tag = :tag")
+    suspend fun deleteTagGlobally(tag: String)
+
     @Query("DELETE FROM photos WHERE id = :photoId")
     suspend fun deletePhotoById(photoId: String)
+
+    // ==================== Custom Collections ====================
+
+    @Query("SELECT * FROM collections ORDER BY createdAt ASC")
+    fun observeCollections(): Flow<List<CollectionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCollection(collection: CollectionEntity)
+
+    @Query("DELETE FROM collections WHERE name = :name")
+    suspend fun deleteCollectionRow(name: String)
+
+    @Query("UPDATE photos SET collection = :newName WHERE collection = :oldName")
+    suspend fun updatePhotosCollectionName(oldName: String, newName: String)
+
+    @Transaction
+    suspend fun renameCollection(oldName: String, newName: String) {
+        if (oldName == newName || newName.isBlank()) return
+        insertCollection(CollectionEntity(name = newName))
+        updatePhotosCollectionName(oldName = oldName, newName = newName)
+        deleteCollectionRow(name = oldName)
+    }
+
+    @Transaction
+    suspend fun deleteCollection(name: String) {
+        updatePhotosCollectionName(oldName = name, newName = "")
+        deleteCollectionRow(name = name)
+    }
 }

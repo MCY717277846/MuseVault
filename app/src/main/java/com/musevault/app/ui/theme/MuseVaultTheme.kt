@@ -1,5 +1,6 @@
 package com.musevault.app.ui.theme
 
+import android.graphics.Color as AndroidColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -9,7 +10,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import android.graphics.Color as AndroidColor
 
 @Immutable
 data class MuseVaultColors(
@@ -38,7 +38,11 @@ data class MuseVaultColors(
     val danger: Color,
     val handle: Color,
     val toastBg: Color,
-    val toastText: Color
+    val toastBorder: Color,
+    val toastText: Color,
+    val toastActionBg: Color,
+    val toastActionBorder: Color,
+    val toastActionText: Color
 )
 
 private val DarkPalette = MuseVaultColors(
@@ -67,7 +71,11 @@ private val DarkPalette = MuseVaultColors(
     danger = Color(0xFFE06666),
     handle = Color(0x3DFFFFFF),
     toastBg = Color(0xF01C1C1C),
-    toastText = Color(0xFFF5F5F5)
+    toastBorder = Color(0x24FFFFFF),
+    toastText = Color(0xFFF5F5F5),
+    toastActionBg = Color(0x24FFFFFF),
+    toastActionBorder = Color(0x40FFFFFF),
+    toastActionText = Color(0xFFFFFFFF)
 )
 
 private val LightPalette = MuseVaultColors(
@@ -95,8 +103,12 @@ private val LightPalette = MuseVaultColors(
     heartActive = Color(0xFFD94141),
     danger = Color(0xFFCC3D3D),
     handle = Color(0x33000000),
-    toastBg = Color(0xEB141414),
-    toastText = Color(0xFFFFFFFF)
+    toastBg = Color(0xF5FFFFFF),
+    toastBorder = Color(0x1F000000),
+    toastText = Color(0xFF111111),
+    toastActionBg = Color(0x12000000),
+    toastActionBorder = Color(0x29000000),
+    toastActionText = Color(0xFF111111)
 )
 
 val LocalMuseVaultColors = staticCompositionLocalOf { DarkPalette }

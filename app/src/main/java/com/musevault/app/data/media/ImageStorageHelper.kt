@@ -22,12 +22,45 @@ data class StoredImageResult(
 object ImageStorageHelper {
 
     private const val VAULT_DIR_NAME = "vault_images"
+    const val DEFAULT_UNTITLED = "未命名瞬境"
+
+    private val GENERIC_FILENAME_REGEX = Regex(
+        pattern = "^(\\d+|msf[:_-]?\\d+|image[:_-]?\\d*|img[_-]?\\d+.*|pxl[_-]?\\d+.*|dsc[_-]?\\d+.*|mmexport\\d+.*|wx_camera_\\d+.*|screenshot[_-]?\\d+.*)$",
+        option = RegexOption.IGNORE_CASE
+    )
 
     fun getVaultDir(context: Context): File {
         return File(context.filesDir, VAULT_DIR_NAME).apply {
             if (!exists()) mkdirs()
         }
     }
+
+    suspend fun peekDimensions(context: Context, uri: Uri): Pair<Int, Int> =
+        withContext(Dispatchers.IO) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+            }
+            var w = bounds.outWidth.coerceAtLeast(1)
+            var h = bounds.outHeight.coerceAtLeast(1)
+            val orientation = runCatching {
+                context.contentResolver.openInputStream(uri)?.use {
+                    ExifInterface(it).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                }
+            }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+
+            if (isRotated90(orientation)) {
+                val tmp = w
+                w = h
+                h = tmp
+            }
+            w to h
+        }
 
     suspend fun copyUriToVault(context: Context, uri: Uri): StoredImageResult =
         withContext(Dispatchers.IO) {
@@ -43,10 +76,7 @@ object ImageStorageHelper {
             } ?: throw IllegalStateException("无法读取所选图片内容")
 
             val (w, h) = readRealDimensions(targetFile)
-            val cleanTitle = displayName
-                .substringBeforeLast('.')
-                .trim()
-                .ifBlank { "未命名瞬境" }
+            val cleanTitle = sanitizeTitle(displayName)
 
             StoredImageResult(
                 id = id,
@@ -57,11 +87,31 @@ object ImageStorageHelper {
             )
         }
 
+    fun sanitizeTitle(rawDisplayName: String?): String {
+        val base = rawDisplayName
+            ?.substringAfterLast('/')
+            ?.substringBeforeLast('.')
+            ?.trim()
+            .orEmpty()
+
+        if (base.isBlank() || GENERIC_FILENAME_REGEX.matches(base)) {
+            return DEFAULT_UNTITLED
+        }
+        return base.take(40)
+    }
+
     fun deleteFileQuietly(filePath: String) {
         runCatching {
             val file = File(filePath)
             if (file.exists()) file.delete()
         }
+    }
+
+    private fun isRotated90(orientation: Int): Boolean {
+        return orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+            orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+            orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+            orientation == ExifInterface.ORIENTATION_TRANSVERSE
     }
 
     private fun readRealDimensions(file: File): Pair<Int, Int> {
@@ -77,11 +127,7 @@ object ImageStorageHelper {
             )
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
-        if (orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
-            orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
-            orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
-            orientation == ExifInterface.ORIENTATION_TRANSVERSE
-        ) {
+        if (isRotated90(orientation)) {
             val tmp = width
             width = height
             height = tmp
@@ -106,7 +152,7 @@ object ImageStorageHelper {
                 }
             }
         }
-        return uri.lastPathSegment?.substringAfterLast('/') ?: "IMG_${System.currentTimeMillis()}.jpg"
+        return uri.lastPathSegment?.substringAfterLast('/').orEmpty()
     }
 
     private fun resolveExtension(context: Context, uri: Uri, displayName: String): String {

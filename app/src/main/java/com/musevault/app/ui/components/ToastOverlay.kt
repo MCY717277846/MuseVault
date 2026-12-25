@@ -59,13 +59,25 @@ fun ToastOverlay(
             exit = fadeOut() + slideOutVertically { -it / 2 }
         ) {
             if (toast != null) {
+                val defaultDot = colors.textPrimary
+                val dotColor = if (toast.dotHex.equals("#F5F5F5", ignoreCase = true)) {
+                    defaultDot
+                } else {
+                    parseHexColor(toast.dotHex, defaultDot)
+                }
+
                 Row(
                     modifier = Modifier
                         .widthIn(max = 340.dp)
-                        .shadow(14.dp, RoundedCornerShape(999.dp))
+                        .shadow(
+                            elevation = if (colors.isDark) 14.dp else 8.dp,
+                            shape = RoundedCornerShape(999.dp),
+                            ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.5f else 0.18f),
+                            spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.5f else 0.18f)
+                        )
                         .clip(RoundedCornerShape(999.dp))
                         .background(colors.toastBg)
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
+                        .border(1.dp, colors.toastBorder, RoundedCornerShape(999.dp))
                         .padding(horizontal = 15.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -74,7 +86,7 @@ fun ToastOverlay(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(parseHexColor(toast.dotHex, Color.White))
+                            .background(dotColor)
                     )
                     Text(
                         text = toast.text,
@@ -88,13 +100,13 @@ fun ToastOverlay(
                     if (!toast.actionLabel.isNullOrBlank() && toast.onAction != null) {
                         Text(
                             text = toast.actionLabel,
-                            color = Color.White,
+                            color = colors.toastActionText,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(Color.White.copy(alpha = 0.16f))
-                                .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
+                                .background(colors.toastActionBg)
+                                .border(1.dp, colors.toastActionBorder, RoundedCornerShape(999.dp))
                                 .clickable {
                                     toast.onAction.invoke()
                                     onDismiss()

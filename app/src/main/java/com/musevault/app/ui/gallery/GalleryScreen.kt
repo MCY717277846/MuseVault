@@ -5,9 +5,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,9 +42,15 @@ import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -53,6 +61,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,10 +73,11 @@ import com.musevault.app.ui.theme.MuseVaultTheme
 import com.musevault.app.ui.theme.parseHexColor
 import java.io.File
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GalleryScreen(
     photos: List<PhotoWithTags>,
-    totalVaultCount: Int,
+    allPhotos: List<PhotoWithTags>,
     availableTags: List<String>,
     filterState: GalleryFilterState,
     isDarkTheme: Boolean,
@@ -77,6 +87,7 @@ fun GalleryScreen(
     onSearchQueryChange: (String) -> Unit,
     onSelectColor: (String?) -> Unit,
     onSelectTag: (String) -> Unit,
+    onDeleteTagGlobally: (String) -> Unit,
     onClearCollection: () -> Unit,
     onResetFilters: () -> Unit,
     onPhotoClick: (String) -> Unit,
@@ -85,6 +96,16 @@ fun GalleryScreen(
     modifier: Modifier = Modifier
 ) {
     val colors = MuseVaultTheme.colors
+    var tagPendingDelete by remember { mutableStateOf<String?>(null) }
+
+    val colorCounts = remember(allPhotos) {
+        allPhotos.groupingBy { it.photo.colorFamily }.eachCount()
+    }
+    val activeColorFamilies = remember(colorCounts, filterState.activeColor) {
+        MuseVaultConstants.COLOR_FAMILIES.filter { family ->
+            (colorCounts[family.id] ?: 0) > 0 || filterState.activeColor == family.id
+        }
+    }
 
     Column(
         modifier = modifier
@@ -144,10 +165,7 @@ fun GalleryScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                HeaderIconButton(
-                    active = false,
-                    onClick = onToggleTheme
-                ) {
+                HeaderIconButton(active = false, onClick = onToggleTheme) {
                     Icon(
                         imageVector = if (isDarkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
                         contentDescription = "切换主题",
@@ -156,7 +174,6 @@ fun GalleryScreen(
                     )
                 }
 
-                // Color Spectrum Ring Trigger
                 val activeColorObj = MuseVaultConstants.COLOR_FAMILIES.find { it.id == filterState.activeColor }
                 HeaderIconButton(
                     active = filterState.colorBarOpen || activeColorObj != null,
@@ -234,7 +251,7 @@ fun GalleryScreen(
                 Box(modifier = Modifier.weight(1f)) {
                     if (filterState.searchQuery.isEmpty()) {
                         Text(
-                            text = "搜索标签、光影笔记、镜头参数…",
+                            text = "搜索标题、标签、Hex色值、笔记、镜头…",
                             color = colors.textMuted,
                             fontSize = 13.sp,
                             maxLines = 1,
@@ -245,10 +262,7 @@ fun GalleryScreen(
                         value = filterState.searchQuery,
                         onValueChange = onSearchQueryChange,
                         singleLine = true,
-                        textStyle = TextStyle(
-                            color = colors.textPrimary,
-                            fontSize = 13.sp
-                        ),
+                        textStyle = TextStyle(color = colors.textPrimary, fontSize = 13.sp),
                         cursorBrush = SolidColor(colors.textPrimary),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -266,7 +280,7 @@ fun GalleryScreen(
             }
         }
 
-        // 3. Expandable 5-Color Dot Filter Bar
+        // 3. Dynamic Color Filter Bar (only shows color families present in vault)
         AnimatedVisibility(
             visible = filterState.colorBarOpen,
             enter = expandVertically() + fadeIn(),
@@ -281,82 +295,102 @@ fun GalleryScreen(
                     .clip(RoundedCornerShape(12.dp))
                     .background(colors.surface)
                     .border(1.dp, colors.border, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = if (activeColorObj != null) "色系 · ${activeColorObj.name}" else "按色系筛选",
-                    color = colors.textSecondary,
-                    fontSize = 12.sp
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    MuseVaultConstants.COLOR_FAMILIES.forEach { family ->
-                        val isSelected = filterState.activeColor == family.id
-                        Box(
-                            modifier = Modifier
-                                .size(if (isSelected) 24.dp else 20.dp)
-                                .clip(CircleShape)
-                                .then(
-                                    if (isSelected) {
-                                        Modifier
-                                            .border(2.dp, colors.textPrimary, CircleShape)
-                                            .padding(2.dp)
-                                    } else {
-                                        Modifier.border(1.dp, colors.borderStrong, CircleShape)
-                                    }
-                                )
-                                .clip(CircleShape)
-                                .background(parseHexColor(family.hex))
-                                .clickable { onSelectColor(family.id) }
-                        )
-                    }
-                    if (filterState.activeColor != null) {
-                        Text(
-                            text = "清除",
-                            color = colors.textSecondary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.clickable { onSelectColor(null) }
-                        )
+                if (activeColorFamilies.isEmpty()) {
+                    Text(
+                        text = "导入图片后，将自动按主色系归类筛选",
+                        color = colors.textMuted,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    Text(
+                        text = if (activeColorObj != null) {
+                            "${activeColorObj.name} (${colorCounts[activeColorObj.id] ?: 0})"
+                        } else {
+                            "按色系筛选"
+                        },
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        activeColorFamilies.forEach { family ->
+                            val isSelected = filterState.activeColor == family.id
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isSelected) 24.dp else 20.dp)
+                                    .clip(CircleShape)
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier
+                                                .border(2.dp, colors.textPrimary, CircleShape)
+                                                .padding(2.dp)
+                                        } else {
+                                            Modifier.border(1.dp, colors.borderStrong, CircleShape)
+                                        }
+                                    )
+                                    .clip(CircleShape)
+                                    .background(parseHexColor(family.hex))
+                                    .clickable { onSelectColor(family.id) }
+                            )
+                        }
+                        if (filterState.activeColor != null) {
+                            Text(
+                                text = "清除",
+                                color = colors.textSecondary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.clickable { onSelectColor(null) }
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // 4. Horizontal Scrollable Tag Pills
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 10.dp)
-        ) {
-            items(availableTags, key = { it }) { tag ->
-                val selected = filterState.activeTag == tag
-                Box(
-                    modifier = Modifier
-                        .widthIn(max = 148.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (selected) colors.primaryButtonBg else colors.pillBg)
-                        .border(
-                            width = 1.dp,
-                            color = if (selected) colors.primaryButtonBg else colors.border,
-                            shape = RoundedCornerShape(999.dp)
+        // 4. Horizontal Scrollable Tag Pills (ONLY "全部" + actual Room tags; long-press to delete)
+        if (availableTags.size > 1 || filterState.activeTag != MuseVaultConstants.TAG_ALL) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+            ) {
+                items(availableTags, key = { it }) { tag ->
+                    val selected = filterState.activeTag == tag
+                    val isCustom = tag != MuseVaultConstants.TAG_ALL
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = 148.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) colors.primaryButtonBg else colors.pillBg)
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) colors.primaryButtonBg else colors.border,
+                                shape = RoundedCornerShape(999.dp)
+                            )
+                            .combinedClickable(
+                                onClick = { onSelectTag(tag) },
+                                onLongClick = if (isCustom) {
+                                    { tagPendingDelete = tag }
+                                } else null
+                            )
+                            .padding(horizontal = 13.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = tag,
+                            color = if (selected) colors.primaryButtonText else colors.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        .clickable { onSelectTag(tag) }
-                        .padding(horizontal = 13.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = tag,
-                        color = if (selected) colors.primaryButtonText else colors.textSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    }
                 }
             }
         }
@@ -418,33 +452,36 @@ fun GalleryScreen(
                         modifier = Modifier.size(32.dp)
                     )
                     Text(
-                        text = if (totalVaultCount == 0) {
-                            "你的灵感库还是空的\n点击下方 + 导入第一张摄影参考"
+                        text = if (allPhotos.isEmpty()) {
+                            "你的灵感库还是空的\n点击下方 + 批量导入摄影参考"
+                        } else if (filterState.activeCollection != null && !hasExtraFilter) {
+                            "图集「${filterState.activeCollection}」暂无照片\n可在任意作品详情页中修改归属图集"
                         } else {
                             "当前筛选条件下暂无灵感画面"
                         },
                         color = colors.textSecondary,
                         fontSize = 13.sp,
-                        lineHeight = 20.sp
+                        lineHeight = 20.sp,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(4.dp))
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (totalVaultCount == 0) colors.primaryButtonBg else Color.Transparent)
+                            .background(if (allPhotos.isEmpty()) colors.primaryButtonBg else Color.Transparent)
                             .border(
                                 1.dp,
-                                if (totalVaultCount == 0) colors.primaryButtonBg else colors.borderStrong,
+                                if (allPhotos.isEmpty()) colors.primaryButtonBg else colors.borderStrong,
                                 RoundedCornerShape(999.dp)
                             )
                             .clickable(
-                                onClick = if (totalVaultCount == 0) onEmptyImportClick else onResetFilters
+                                onClick = if (allPhotos.isEmpty()) onEmptyImportClick else onResetFilters
                             )
                             .padding(horizontal = 18.dp, vertical = 8.dp)
                     ) {
                         Text(
-                            text = if (totalVaultCount == 0) "导入本地图片" else "查看全部画廊",
-                            color = if (totalVaultCount == 0) colors.primaryButtonText else colors.textPrimary,
+                            text = if (allPhotos.isEmpty()) "导入本地图片" else "查看全部画廊",
+                            color = if (allPhotos.isEmpty()) colors.primaryButtonText else colors.textPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
@@ -468,6 +505,32 @@ fun GalleryScreen(
                 }
             }
         }
+    }
+
+    // Confirm Global Tag Delete Dialog (on long-press of a custom tag pill)
+    val pendingTag = tagPendingDelete
+    if (pendingTag != null) {
+        AlertDialog(
+            onDismissRequest = { tagPendingDelete = null },
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            title = { Text("删除标签 $pendingTag", fontSize = 16.sp, fontWeight = FontWeight.Medium) },
+            text = { Text("将从所有已关联的照片中移除该标签，照片本身不会被删除。", fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteTagGlobally(pendingTag)
+                    tagPendingDelete = null
+                }) {
+                    Text("删除", color = colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { tagPendingDelete = null }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            }
+        )
     }
 }
 
@@ -496,7 +559,6 @@ private fun GalleryPhotoCard(
                 .aspectRatio(photo.aspectRatio())
         )
 
-        // Subtle always-clickable heart in bottom-right corner
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)

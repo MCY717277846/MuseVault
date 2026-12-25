@@ -17,7 +17,7 @@ import androidx.core.content.IntentCompat
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MuseVaultViewModel by viewModels()
-    private var incomingSharedUri by mutableStateOf<Uri?>(null)
+    private var incomingSharedUris by mutableStateOf<List<Uri>>(emptyList())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,8 +27,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             MuseVaultApp(
                 viewModel = viewModel,
-                incomingSharedUri = incomingSharedUri,
-                onConsumedSharedUri = { incomingSharedUri = null },
+                incomingSharedUris = incomingSharedUris,
+                onConsumedSharedUris = { incomingSharedUris = emptyList() },
                 onThemeChanged = { isDark -> applySystemBars(isDark) }
             )
         }
@@ -41,10 +41,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
-            val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-            if (uri != null) {
-                incomingSharedUri = uri
+        if (intent == null || intent.type?.startsWith("image/") != true) return
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                if (uri != null) {
+                    incomingSharedUris = listOf(uri)
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                if (!uris.isNullOrEmpty()) {
+                    incomingSharedUris = uris
+                }
             }
         }
     }

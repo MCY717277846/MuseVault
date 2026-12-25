@@ -27,8 +27,8 @@ import com.musevault.app.ui.theme.MuseVaultTheme
 @Composable
 fun MuseVaultApp(
     viewModel: MuseVaultViewModel,
-    incomingSharedUri: Uri?,
-    onConsumedSharedUri: () -> Unit,
+    incomingSharedUris: List<Uri>,
+    onConsumedSharedUris: () -> Unit,
     onThemeChanged: (Boolean) -> Unit
 ) {
     val isDarkTheme by viewModel.isDarkTheme.collectAsStateWithLifecycle()
@@ -37,26 +37,27 @@ fun MuseVaultApp(
     val allPhotos by viewModel.allPhotos.collectAsStateWithLifecycle()
     val filteredPhotos by viewModel.filteredPhotos.collectAsStateWithLifecycle()
     val availableTags by viewModel.availableTags.collectAsStateWithLifecycle()
+    val customCollections by viewModel.customCollections.collectAsStateWithLifecycle()
     val detailPhotoId by viewModel.detailPhotoId.collectAsStateWithLifecycle()
-    val pendingImport by viewModel.pendingImport.collectAsStateWithLifecycle()
+    val pendingImportBatch by viewModel.pendingImportBatch.collectAsStateWithLifecycle()
     val toast by viewModel.toast.collectAsStateWithLifecycle()
 
     LaunchedEffect(isDarkTheme) {
         onThemeChanged(isDarkTheme)
     }
 
-    LaunchedEffect(incomingSharedUri) {
-        if (incomingSharedUri != null) {
-            viewModel.prepareImportFromUri(incomingSharedUri)
-            onConsumedSharedUri()
+    LaunchedEffect(incomingSharedUris) {
+        if (incomingSharedUris.isNotEmpty()) {
+            viewModel.prepareImportFromUris(incomingSharedUris)
+            onConsumedSharedUris()
         }
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.prepareImportFromUri(uri)
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 20)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.prepareImportFromUris(uris)
         }
     }
 
@@ -68,12 +69,11 @@ fun MuseVaultApp(
 
     MuseVaultTheme(darkTheme = isDarkTheme) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Main Tab Screens
             when (activeTab) {
                 MainTab.GALLERY -> {
                     GalleryScreen(
                         photos = filteredPhotos,
-                        totalVaultCount = allPhotos.size,
+                        allPhotos = allPhotos,
                         availableTags = availableTags,
                         filterState = filterState,
                         isDarkTheme = isDarkTheme,
@@ -83,6 +83,7 @@ fun MuseVaultApp(
                         onSearchQueryChange = viewModel::setSearchQuery,
                         onSelectColor = viewModel::selectColor,
                         onSelectTag = viewModel::selectTag,
+                        onDeleteTagGlobally = viewModel::deleteTagGlobally,
                         onClearCollection = viewModel::clearCollection,
                         onResetFilters = viewModel::resetFilters,
                         onPhotoClick = viewModel::openDetail,
@@ -94,15 +95,18 @@ fun MuseVaultApp(
                 MainTab.COLLECTIONS -> {
                     CollectionsScreen(
                         allPhotos = allPhotos,
+                        customCollections = customCollections,
                         isDarkTheme = isDarkTheme,
                         onToggleTheme = viewModel::toggleTheme,
                         onOpenCollection = viewModel::openCollection,
-                        onOpenColorFamily = viewModel::openColorFromArchive
+                        onOpenColorFamily = viewModel::openColorFromArchive,
+                        onCreateCollection = viewModel::createCollection,
+                        onRenameCollection = viewModel::renameCollection,
+                        onDeleteCollection = viewModel::deleteCollection
                     )
                 }
             }
 
-            // Floating Frosted Glass Bottom Navigation
             if (detailPhotoId == null) {
                 FloatingBottomNav(
                     activeTab = activeTab,
@@ -112,7 +116,6 @@ fun MuseVaultApp(
                 )
             }
 
-            // Fullscreen Immersive Detail Overlay
             AnimatedVisibility(
                 visible = detailPhotoId != null,
                 enter = fadeIn(),
@@ -124,30 +127,34 @@ fun MuseVaultApp(
                     DetailScreen(
                         photos = detailList,
                         initialPhotoId = targetId,
+                        existingTags = availableTags,
+                        customCollections = customCollections,
                         onBack = viewModel::closeDetail,
                         onToggleLiked = viewModel::toggleLiked,
                         onAddTag = viewModel::addTag,
                         onRemoveTag = viewModel::removeTag,
                         onUpdateNote = viewModel::updateNote,
+                        onUpdateTitle = viewModel::updateTitle,
+                        onUpdateCollection = viewModel::updateCollection,
                         onDeletePhoto = viewModel::deletePhoto,
                         onShowToast = { msg, hex -> viewModel.showToast(msg, hex) }
                     )
                 }
             }
 
-            // Quick Import Bottom Sheet (PickVisualMedia / ACTION_SEND)
-            val currentImport = pendingImport
-            if (currentImport != null) {
+            val currentBatch = pendingImportBatch
+            if (currentBatch != null) {
                 QuickImportSheet(
-                    pending = currentImport,
+                    batch = currentBatch,
+                    existingTags = availableTags,
+                    customCollections = customCollections,
+                    onSelectIndex = viewModel::selectImportIndex,
+                    onCreateCollection = viewModel::createCollection,
                     onDismiss = viewModel::dismissImport,
-                    onConfirmImport = { tags, collection, note ->
-                        viewModel.confirmImport(tags, collection, note)
-                    }
+                    onConfirmBatchImport = viewModel::confirmBatchImport
                 )
             }
 
-            // Top Actionable Capsule Toast
             ToastOverlay(
                 toast = toast,
                 onDismiss = viewModel::dismissToast,

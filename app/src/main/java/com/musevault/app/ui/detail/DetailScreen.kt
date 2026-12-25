@@ -41,15 +41,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
@@ -77,10 +83,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.musevault.app.MuseVaultConstants
+import com.musevault.app.data.local.CollectionEntity
 import com.musevault.app.data.local.PhotoEntity
 import com.musevault.app.data.local.PhotoWithTags
 import com.musevault.app.ui.theme.MuseVaultTheme
 import com.musevault.app.ui.theme.parseHexColor
+import kotlinx.coroutines.delay
 import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -88,11 +96,15 @@ import java.io.File
 fun DetailScreen(
     photos: List<PhotoWithTags>,
     initialPhotoId: String,
+    existingTags: List<String>,
+    customCollections: List<CollectionEntity>,
     onBack: () -> Unit,
     onToggleLiked: (String, Boolean) -> Unit,
     onAddTag: (String, String) -> Unit,
     onRemoveTag: (String, String) -> Unit,
     onUpdateNote: (String, String) -> Unit,
+    onUpdateTitle: (String, String) -> Unit,
+    onUpdateCollection: (String, String) -> Unit,
     onDeletePhoto: (PhotoEntity) -> Unit,
     onShowToast: (String, String) -> Unit
 ) {
@@ -113,15 +125,46 @@ fun DetailScreen(
     val currentPhoto = currentItem.photo
 
     var chromeHidden by remember { mutableStateOf(false) }
+    var showFullscreenCue by remember { mutableStateOf(false) }
     var drawerExpanded by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
-    var copiedHex by remember(currentPhoto.id) { mutableStateOf<String?>(null) }
-    var tagAdderOpen by remember(currentPhoto.id) { mutableStateOf(false) }
-    var newTagInput by remember(currentPhoto.id) { mutableStateOf("") }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var showCollectionDialog by remember { mutableStateOf(false) }
 
-    var editingNote by remember(currentPhoto.id) { mutableStateOf(false) }
-    var noteDraft by remember(currentPhoto.id, currentPhoto.note) { mutableStateOf(currentPhoto.note) }
-    var hadNoteFocus by remember(currentPhoto.id) { mutableStateOf(false) }
+    // Editing states decoupled cleanly from HorizontalPager page switches
+    var copiedHex by remember { mutableStateOf<String?>(null) }
+    var tagAdderOpen by remember { mutableStateOf(false) }
+    var newTagInput by remember { mutableStateOf("") }
+    var editingNote by remember { mutableStateOf(false) }
+    var noteDraft by remember { mutableStateOf(currentPhoto.note) }
+    var hadNoteFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentPhoto.id) {
+        copiedHex = null
+        tagAdderOpen = false
+        newTagInput = ""
+        editingNote = false
+        hadNoteFocus = false
+        noteDraft = currentPhoto.note
+        focusManager.clearFocus()
+    }
+
+    LaunchedEffect(currentPhoto.note) {
+        if (!editingNote) {
+            noteDraft = currentPhoto.note
+        }
+    }
+
+    // Subtle fullscreen edge cue: fades out automatically after 1.8s without Toast spam
+    LaunchedEffect(chromeHidden) {
+        if (chromeHidden) {
+            showFullscreenCue = true
+            delay(1_800L)
+            showFullscreenCue = false
+        } else {
+            showFullscreenCue = false
+        }
+    }
 
     BackHandler {
         if (chromeHidden) {
@@ -137,9 +180,10 @@ fun DetailScreen(
             .background(colors.detailBackground)
             .imePadding()
     ) {
-        // 1. Fullscreen Swipeable Photo Pager
+        // 1. Fullscreen Swipeable Photo Pager with Safe Insets
         HorizontalPager(
             state = pagerState,
+            key = { page -> photos[page].photo.id },
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(
@@ -148,18 +192,21 @@ fun DetailScreen(
                 ) {
                     focusManager.clearFocus()
                     chromeHidden = !chromeHidden
-                    if (chromeHidden) {
-                        onShowToast("轻触画面退出全屏", "#F5F5F5")
-                    }
                 }
         ) { page ->
             val item = photos[page]
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(
-                        top = if (chromeHidden) 12.dp else 56.dp,
-                        bottom = if (chromeHidden) 12.dp else 160.dp
+                    .then(
+                        if (chromeHidden) {
+                            Modifier.padding(vertical = 8.dp)
+                        } else {
+                            Modifier
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .padding(top = 64.dp, bottom = 152.dp)
+                        }
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -172,19 +219,19 @@ fun DetailScreen(
             }
         }
 
-        // 2. Subtle Pure Fullscreen Exit Cue
+        // 2. Restrained Auto-Fading Fullscreen Exit Cue (No Toast spam)
         AnimatedVisibility(
-            visible = chromeHidden,
+            visible = chromeHidden && showFullscreenCue,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 22.dp)
+                .padding(bottom = 20.dp)
         ) {
             Text(
                 text = "轻触画面退出全屏",
-                color = colors.textSecondary.copy(alpha = 0.72f),
+                color = colors.textSecondary.copy(alpha = 0.78f),
                 fontSize = 11.sp,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
@@ -194,7 +241,7 @@ fun DetailScreen(
             )
         }
 
-        // 3. Floating Top Bar
+        // 3. Floating Top Bar with Soft Scrim Gradient
         AnimatedVisibility(
             visible = !chromeHidden,
             enter = fadeIn() + slideInVertically { -it / 2 },
@@ -203,91 +250,123 @@ fun DetailScreen(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
         ) {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                DetailCircleButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                        contentDescription = "返回",
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(22.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                colors.detailBackground.copy(alpha = 0.86f),
+                                colors.detailBackground.copy(alpha = 0.42f),
+                                Color.Transparent
+                            )
+                        )
                     )
-                }
-
-                Text(
-                    text = "${pagerState.currentPage + 1} / ${photos.size}",
-                    color = colors.textSecondary,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DetailCircleButton(
-                        onClick = { onToggleLiked(currentPhoto.id, currentPhoto.liked) }
-                    ) {
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    DetailCircleButton(onClick = onBack) {
                         Icon(
-                            imageVector = if (currentPhoto.liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = "收藏",
-                            tint = if (currentPhoto.liked) colors.heartActive else colors.textPrimary,
-                            modifier = Modifier.size(18.dp)
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = "返回",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
 
-                    Box {
-                        DetailCircleButton(onClick = { moreMenuOpen = true }) {
+                    Text(
+                        text = "${pagerState.currentPage + 1} / ${photos.size}",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DetailCircleButton(
+                            onClick = { onToggleLiked(currentPhoto.id, currentPhoto.liked) }
+                        ) {
                             Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "更多",
-                                tint = colors.textPrimary,
+                                imageVector = if (currentPhoto.liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                contentDescription = "收藏",
+                                tint = if (currentPhoto.liked) colors.heartActive else colors.textPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
-                        DropdownMenu(
-                            expanded = moreMenuOpen,
-                            onDismissRequest = { moreMenuOpen = false },
-                            modifier = Modifier
-                                .background(colors.surface)
-                                .border(1.dp, colors.borderStrong, RoundedCornerShape(8.dp))
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("复制完整 5 色卡", color = colors.textPrimary, fontSize = 13.sp) },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.ContentCopy, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
-                                },
-                                onClick = {
-                                    moreMenuOpen = false
-                                    val paletteList = currentPhoto.paletteList()
-                                    clipboardManager.setText(AnnotatedString(paletteList.joinToString(" · ")))
-                                    onShowToast("已复制完整 5 色卡方案", paletteList.firstOrNull() ?: "#F5F5F5")
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("纯净全屏视图", color = colors.textPrimary, fontSize = 13.sp) },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.Fullscreen, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
-                                },
-                                onClick = {
-                                    moreMenuOpen = false
-                                    chromeHidden = true
-                                    onShowToast("轻触画面退出全屏", "#F5F5F5")
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("移出灵感库", color = colors.danger, fontSize = 13.sp) },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.DeleteOutline, null, tint = colors.danger, modifier = Modifier.size(16.dp))
-                                },
-                                onClick = {
-                                    moreMenuOpen = false
-                                    onDeletePhoto(currentPhoto)
-                                }
-                            )
+
+                        Box {
+                            DetailCircleButton(onClick = { moreMenuOpen = true }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "更多",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = moreMenuOpen,
+                                onDismissRequest = { moreMenuOpen = false },
+                                modifier = Modifier
+                                    .background(colors.surface)
+                                    .border(1.dp, colors.borderStrong, RoundedCornerShape(8.dp))
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("修改归属图集", color = colors.textPrimary, fontSize = 13.sp) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.CollectionsBookmark, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                                    },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        showCollectionDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("重命名作品", color = colors.textPrimary, fontSize = 13.sp) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Edit, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                                    },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        showRenameDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("复制完整 5 色卡", color = colors.textPrimary, fontSize = 13.sp) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.ContentCopy, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                                    },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        val paletteList = currentPhoto.paletteList()
+                                        clipboardManager.setText(AnnotatedString(paletteList.joinToString(" · ")))
+                                        onShowToast("已复制完整 5 色卡方案", paletteList.firstOrNull() ?: "#F5F5F5")
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("纯净全屏视图", color = colors.textPrimary, fontSize = 13.sp) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Fullscreen, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                                    },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        chromeHidden = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("移出灵感库", color = colors.danger, fontSize = 13.sp) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.DeleteOutline, null, tint = colors.danger, modifier = Modifier.size(16.dp))
+                                    },
+                                    onClick = {
+                                        moreMenuOpen = false
+                                        onDeletePhoto(currentPhoto)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -316,7 +395,7 @@ fun DetailScreen(
                     .padding(horizontal = 18.dp)
                     .padding(bottom = 18.dp)
             ) {
-                // Drag Handle Area ONLY responds to vertical drag (avoids scroll conflict)
+                // Drag Handle Area ONLY responds to vertical drag
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -349,15 +428,29 @@ fun DetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = currentPhoto.title,
-                            color = colors.textPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { showRenameDialog = true }
+                        ) {
+                            Text(
+                                text = currentPhoto.title,
+                                color = colors.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = "重命名",
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
                         Spacer(Modifier.width(12.dp))
                         Text(
                             text = if (drawerExpanded) "收起信息 ↓" else "展开参数与笔记 ↑",
@@ -367,7 +460,7 @@ fun DetailScreen(
                     }
                 }
 
-                // Killer Feature: 5-Color Auto-Extracted Swatch Strip (always visible in peek)
+                // 5-Color Auto-Extracted Swatch Strip
                 val swatches = currentPhoto.paletteList()
                 Row(
                     modifier = Modifier
@@ -417,10 +510,48 @@ fun DetailScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 320.dp)
+                            .heightIn(max = 330.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        // Collection Assignment Row
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.subtleBg)
+                                .border(1.dp, colors.border, RoundedCornerShape(8.dp))
+                                .clickable { showCollectionDialog = true }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CollectionsBookmark,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = currentPhoto.collection.ifBlank { MuseVaultConstants.COLLECTION_UNASSIGNED_LABEL },
+                                    color = colors.textPrimary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "修改图集",
+                                color = colors.textSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+
                         // Tags Row
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -469,8 +600,16 @@ fun DetailScreen(
                             }
                         }
 
-                        // Inline Tag Adder
+                        // Inline Tag Adder (Room existing tags + lightweight local rule suggestions)
                         if (tagAdderOpen) {
+                            val localSuggestions = remember(currentPhoto.id, currentItem.tags, existingTags) {
+                                val fromRoom = existingTags.filter { it != MuseVaultConstants.TAG_ALL && it !in currentItem.tags }
+                                val fromRules = MuseVaultConstants
+                                    .suggestLocalTags(currentPhoto.colorFamily, currentPhoto.width, currentPhoto.height)
+                                    .filter { it !in currentItem.tags }
+                                (fromRoom + fromRules).distinct().take(10)
+                            }
+
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -528,14 +667,17 @@ fun DetailScreen(
                                     }
                                 }
 
-                                val suggestions = MuseVaultConstants.DEFAULT_TAGS
-                                    .filter { it != MuseVaultConstants.TAG_ALL && it !in currentItem.tags }
-                                if (suggestions.isNotEmpty()) {
+                                if (localSuggestions.isNotEmpty()) {
+                                    Text(
+                                        text = "可选标签 / 本地推荐",
+                                        color = colors.textMuted,
+                                        fontSize = 11.sp
+                                    )
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        suggestions.forEach { s ->
+                                        localSuggestions.forEach { s ->
                                             Text(
                                                 text = s,
                                                 color = colors.textSecondary,
@@ -581,7 +723,7 @@ fun DetailScreen(
                             )
                         }
 
-                        // Inspiration Note Box (tap to edit, blur or save button persists)
+                        // Inspiration Note Box
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -600,11 +742,7 @@ fun DetailScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "灵感备注",
-                                    color = colors.textMuted,
-                                    fontSize = 12.sp
-                                )
+                                Text(text = "灵感备注", color = colors.textMuted, fontSize = 12.sp)
                                 if (editingNote) {
                                     Text(
                                         text = "保存",
@@ -619,11 +757,7 @@ fun DetailScreen(
                                         }
                                     )
                                 } else {
-                                    Text(
-                                        text = "点击编辑",
-                                        color = colors.textMuted,
-                                        fontSize = 12.sp
-                                    )
+                                    Text(text = "点击编辑", color = colors.textMuted, fontSize = 12.sp)
                                 }
                             }
                             Spacer(Modifier.height(6.dp))
@@ -663,6 +797,161 @@ fun DetailScreen(
                 }
             }
         }
+    }
+
+    // Rename Photo Dialog
+    if (showRenameDialog) {
+        var titleInput by remember(currentPhoto.id, currentPhoto.title) { mutableStateOf(currentPhoto.title) }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            title = { Text("重命名作品", fontSize = 16.sp, fontWeight = FontWeight.Medium) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.background)
+                        .border(1.dp, colors.borderStrong, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    if (titleInput.isEmpty()) {
+                        Text("输入作品名称", color = colors.textMuted, fontSize = 13.sp)
+                    }
+                    BasicTextField(
+                        value = titleInput,
+                        onValueChange = { if (it.length <= 40) titleInput = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = colors.textPrimary, fontSize = 13.sp),
+                        cursorBrush = SolidColor(colors.textPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onUpdateTitle(currentPhoto.id, titleInput)
+                    showRenameDialog = false
+                }) {
+                    Text("保存", color = colors.textPrimary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    // Modify Collection Assignment Dialog
+    if (showCollectionDialog) {
+        var newColInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCollectionDialog = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            title = { Text("修改归属图集", fontSize = 16.sp, fontWeight = FontWeight.Medium) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val options = listOf("" to MuseVaultConstants.COLLECTION_UNASSIGNED_LABEL) +
+                        customCollections.map { it.name to it.name }
+
+                    options.forEach { (value, label) ->
+                        val selected = currentPhoto.collection == value
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) colors.navActiveBg else colors.subtleBg)
+                                .border(
+                                    1.dp,
+                                    if (selected) colors.borderStrong else colors.border,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable {
+                                    onUpdateCollection(currentPhoto.id, value)
+                                    showCollectionDialog = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = label,
+                                color = colors.textPrimary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(colors.background)
+                                .border(1.dp, colors.border, RoundedCornerShape(7.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            if (newColInput.isEmpty()) {
+                                Text("或新建图集并归入…", color = colors.textMuted, fontSize = 12.sp)
+                            }
+                            BasicTextField(
+                                value = newColInput,
+                                onValueChange = { if (it.length <= 20) newColInput = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = colors.textPrimary, fontSize = 12.sp),
+                                cursorBrush = SolidColor(colors.textPrimary),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(colors.primaryButtonBg)
+                                .clickable {
+                                    val clean = newColInput.trim()
+                                    if (clean.isNotEmpty() && clean != MuseVaultConstants.COLLECTION_FAVORITES) {
+                                        onUpdateCollection(currentPhoto.id, clean)
+                                        showCollectionDialog = false
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text("归入", color = colors.primaryButtonText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCollectionDialog = false }) {
+                    Text("关闭", color = colors.textSecondary)
+                }
+            }
+        )
     }
 }
 

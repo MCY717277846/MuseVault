@@ -1,5 +1,6 @@
 package com.musevault.app.ui.importsheet
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,13 +16,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -30,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,33 +45,84 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.musevault.app.MuseVaultConstants
-import com.musevault.app.PendingImportState
+import com.musevault.app.PendingImportBatchState
+import com.musevault.app.data.local.CollectionEntity
 import com.musevault.app.ui.theme.MuseVaultTheme
 import com.musevault.app.ui.theme.parseHexColor
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun QuickImportSheet(
-    pending: PendingImportState,
+    batch: PendingImportBatchState,
+    existingTags: List<String>,
+    customCollections: List<CollectionEntity>,
+    onSelectIndex: (Int) -> Unit,
+    onCreateCollection: (String) -> Unit,
     onDismiss: () -> Unit,
-    onConfirmImport: (selectedTags: Set<String>, collection: String, note: String) -> Unit
+    onConfirmBatchImport: (
+        applyToAll: Boolean,
+        perUriTags: Map<Uri, Set<String>>,
+        perUriCollection: Map<Uri, String>,
+        perUriNote: Map<Uri, String>,
+        sharedTags: Set<String>,
+        sharedCollection: String,
+        sharedNote: String
+    ) -> Unit
 ) {
     val colors = MuseVaultTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val current = batch.currentItem
+    val isBatch = batch.items.size > 1
 
-    var selectedTags by remember(pending.sourceUri) { mutableStateOf(setOf("#电影感")) }
-    var selectedCollection by remember(pending.sourceUri) {
-        mutableStateOf(MuseVaultConstants.COLLECTION_DEFAULT)
+    var applyToAll by remember(batch.items.size) { mutableStateOf(true) }
+
+    // Shared batch metadata (no forced default tags)
+    var sharedTags by remember(batch.items.firstOrNull()?.sourceUri) { mutableStateOf(emptySet<String>()) }
+    var sharedCollection by remember(batch.items.firstOrNull()?.sourceUri) { mutableStateOf("") }
+    var sharedNote by remember(batch.items.firstOrNull()?.sourceUri) { mutableStateOf("") }
+
+    // Per-URI metadata when user turns off "applyToAll"
+    val perUriTags = remember(batch.items.firstOrNull()?.sourceUri) { mutableStateMapOf<Uri, Set<String>>() }
+    val perUriCollection = remember(batch.items.firstOrNull()?.sourceUri) { mutableStateMapOf<Uri, String>() }
+    val perUriNote = remember(batch.items.firstOrNull()?.sourceUri) { mutableStateMapOf<Uri, String>() }
+
+    var customTagInput by remember { mutableStateOf("") }
+    var showNewCollectionInput by remember { mutableStateOf(false) }
+    var newCollectionInput by remember { mutableStateOf("") }
+
+    val activeTags = if (applyToAll) sharedTags else (perUriTags[current.sourceUri] ?: emptySet())
+    val activeCollection = if (applyToAll) sharedCollection else (perUriCollection[current.sourceUri] ?: "")
+    val activeNote = if (applyToAll) sharedNote else (perUriNote[current.sourceUri] ?: "")
+
+    fun updateActiveTags(next: Set<String>) {
+        if (applyToAll) sharedTags = next else perUriTags[current.sourceUri] = next
     }
-    var noteText by remember(pending.sourceUri) { mutableStateOf("") }
+
+    fun updateActiveCollection(next: String) {
+        if (applyToAll) sharedCollection = next else perUriCollection[current.sourceUri] = next
+    }
+
+    fun updateActiveNote(next: String) {
+        if (applyToAll) sharedNote = next else perUriNote[current.sourceUri] = next
+    }
+
+    // Optional tag chips: existing Room tags + lightweight local suggestions + user-typed tags
+    val suggestedTags = remember(current.colorFamily, current.width, current.height, existingTags, activeTags) {
+        val fromRoom = existingTags.filter { it != MuseVaultConstants.TAG_ALL }
+        val fromRules = if (!current.isAnalyzing) {
+            MuseVaultConstants.suggestLocalTags(current.colorFamily, current.width, current.height)
+        } else emptyList()
+        (activeTags.toList() + fromRoom + fromRules).distinct()
+    }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!batch.isSaving) onDismiss() },
         sheetState = sheetState,
         containerColor = colors.drawer,
         contentColor = colors.textPrimary,
@@ -92,25 +147,75 @@ fun QuickImportSheet(
         ) {
             // Header
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "快速入库",
-                    color = colors.textPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = "本地离线解析",
-                    color = colors.textSecondary,
-                    fontSize = 11.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(colors.pillBg)
-                        .border(1.dp, colors.border, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "快速入库",
+                        color = colors.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = if (isBatch) "${batch.currentIndex + 1} / ${batch.items.size}" else "本地离线解析",
+                        color = colors.textSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = if (isBatch) FontFamily.Monospace else FontFamily.Default,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(colors.pillBg)
+                            .border(1.dp, colors.border, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+
+                if (isBatch) {
+                    Text(
+                        text = if (applyToAll) "批量应用：开" else "逐张设置",
+                        color = if (applyToAll) colors.primaryButtonText else colors.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (applyToAll) colors.primaryButtonBg else colors.pillBg)
+                            .border(
+                                1.dp,
+                                if (applyToAll) colors.primaryButtonBg else colors.border,
+                                RoundedCornerShape(999.dp)
+                            )
+                            .clickable { applyToAll = !applyToAll }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Batch Thumbnail Queue Strip
+            if (isBatch) {
+                Spacer(Modifier.height(12.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(batch.items) { idx, item ->
+                        val selected = idx == batch.currentIndex
+                        AsyncImage(
+                            model = item.sourceUri,
+                            contentDescription = "第 ${idx + 1} 张",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .border(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) colors.textPrimary else colors.border,
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .clickable { onSelectIndex(idx) }
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(14.dp))
@@ -127,7 +232,7 @@ fun QuickImportSheet(
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 AsyncImage(
-                    model = pending.sourceUri,
+                    model = current.sourceUri,
                     contentDescription = "待入库缩略图",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -141,9 +246,9 @@ fun QuickImportSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     val colorFamilyName = MuseVaultConstants.COLOR_FAMILIES
-                        .find { it.id == pending.colorFamily }?.name ?: "黑白灰"
+                        .find { it.id == current.colorFamily }?.name ?: "黑白灰"
                     Text(
-                        text = if (pending.isAnalyzing) "正在识别色彩与 EXIF…" else "色系归档 · $colorFamilyName",
+                        text = if (current.isAnalyzing) "正在识别色彩与 EXIF…" else "色系归档 · $colorFamilyName",
                         color = colors.textPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
@@ -151,7 +256,7 @@ fun QuickImportSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${pending.cameraModel} · ${pending.exifParams}",
+                        text = "${current.cameraModel} · ${current.exifParams}",
                         color = colors.textMuted,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
@@ -162,12 +267,8 @@ fun QuickImportSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "自动提取主色",
-                            color = colors.textSecondary,
-                            fontSize = 11.sp
-                        )
-                        if (pending.isAnalyzing) {
+                        Text(text = "自动提取主色", color = colors.textSecondary, fontSize = 11.sp)
+                        if (current.isAnalyzing) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 1.6.dp,
@@ -175,7 +276,7 @@ fun QuickImportSheet(
                             )
                         } else {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                pending.paletteHexes.take(4).forEach { hex ->
+                                current.paletteHexes.take(4).forEach { hex ->
                                     Box(
                                         modifier = Modifier
                                             .size(16.dp)
@@ -192,21 +293,75 @@ fun QuickImportSheet(
 
             Spacer(Modifier.height(16.dp))
 
-            // Quick Multi-Select Tags
+            // Optional Tags + Inline Custom Tag Creator
             Text(
-                text = "快捷标签（可多选）",
+                text = if (isBatch && applyToAll) "批量标签（可选 / 本地推荐）" else "标签（可选 / 本地推荐）",
                 color = colors.textSecondary,
                 fontSize = 12.sp
             )
             Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                MuseVaultConstants.DEFAULT_TAGS
-                    .filter { it != MuseVaultConstants.TAG_ALL }
-                    .forEach { tag ->
-                        val selected = tag in selectedTags
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.background)
+                        .border(1.dp, colors.border, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    if (customTagInput.isEmpty()) {
+                        Text("输入自定义标签并添加…", color = colors.textMuted, fontSize = 12.sp)
+                    }
+                    BasicTextField(
+                        value = customTagInput,
+                        onValueChange = { if (it.length <= 16) customTagInput = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = colors.textPrimary, fontSize = 12.sp),
+                        cursorBrush = SolidColor(colors.textPrimary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = {
+                            val clean = customTagInput.trim()
+                            if (clean.isNotEmpty()) {
+                                val normalized = if (clean.startsWith("#")) clean else "#$clean"
+                                updateActiveTags(activeTags + normalized)
+                                customTagInput = ""
+                            }
+                        }),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.pillBg)
+                        .border(1.dp, colors.borderStrong, RoundedCornerShape(8.dp))
+                        .clickable {
+                            val clean = customTagInput.trim()
+                            if (clean.isNotEmpty()) {
+                                val normalized = if (clean.startsWith("#")) clean else "#$clean"
+                                updateActiveTags(activeTags + normalized)
+                                customTagInput = ""
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text("+ 标签", color = colors.textPrimary, fontSize = 12.sp)
+                }
+            }
+
+            if (suggestedTags.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    suggestedTags.forEach { tag ->
+                        val selected = tag in activeTags
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
@@ -217,7 +372,7 @@ fun QuickImportSheet(
                                     RoundedCornerShape(999.dp)
                                 )
                                 .clickable {
-                                    selectedTags = if (selected) selectedTags - tag else selectedTags + tag
+                                    updateActiveTags(if (selected) activeTags - tag else activeTags + tag)
                                 }
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
@@ -229,20 +384,24 @@ fun QuickImportSheet(
                             )
                         }
                     }
+                }
             }
 
             Spacer(Modifier.height(16.dp))
 
-            // Collection Selector
+            // Collection Selector + Inline Create Collection
             Text(
-                text = "归入图集",
+                text = if (isBatch && applyToAll) "批量归入图集" else "归入图集",
                 color = colors.textSecondary,
                 fontSize = 12.sp
             )
             Spacer(Modifier.height(8.dp))
+            val collectionOptions = listOf("" to MuseVaultConstants.COLLECTION_UNASSIGNED_LABEL) +
+                customCollections.map { it.name to it.name }
+
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(MuseVaultConstants.DEFAULT_COLLECTIONS) { col ->
-                    val selected = selectedCollection == col
+                items(collectionOptions, key = { it.first }) { (value, label) ->
+                    val selected = activeCollection == value
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -252,15 +411,72 @@ fun QuickImportSheet(
                                 if (selected) colors.borderStrong else colors.border,
                                 RoundedCornerShape(8.dp)
                             )
-                            .clickable { selectedCollection = col }
+                            .clickable { updateActiveCollection(value) }
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
                         Text(
-                            text = col,
+                            text = label,
                             color = if (selected) colors.textPrimary else colors.textSecondary,
                             fontSize = 12.sp,
                             fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
                         )
+                    }
+                }
+                item {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, colors.borderStrong, RoundedCornerShape(8.dp))
+                            .clickable { showNewCollectionInput = !showNewCollectionInput }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(text = "+ 新建图集", color = colors.textSecondary, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            if (showNewCollectionInput) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.background)
+                            .border(1.dp, colors.border, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        if (newCollectionInput.isEmpty()) {
+                            Text("输入新图集名称…", color = colors.textMuted, fontSize = 12.sp)
+                        }
+                        BasicTextField(
+                            value = newCollectionInput,
+                            onValueChange = { if (it.length <= 20) newCollectionInput = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = colors.textPrimary, fontSize = 12.sp),
+                            cursorBrush = SolidColor(colors.textPrimary),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.primaryButtonBg)
+                            .clickable {
+                                val clean = newCollectionInput.trim()
+                                if (clean.isNotEmpty() && clean != MuseVaultConstants.COLLECTION_FAVORITES) {
+                                    onCreateCollection(clean)
+                                    updateActiveCollection(clean)
+                                    newCollectionInput = ""
+                                    showNewCollectionInput = false
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text("创建", color = colors.primaryButtonText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -268,11 +484,7 @@ fun QuickImportSheet(
             Spacer(Modifier.height(16.dp))
 
             // Inspiration Note Input
-            Text(
-                text = "灵感随笔",
-                color = colors.textSecondary,
-                fontSize = 12.sp
-            )
+            Text(text = "灵感随笔", color = colors.textSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Box(
                 modifier = Modifier
@@ -282,7 +494,7 @@ fun QuickImportSheet(
                     .border(1.dp, colors.border, RoundedCornerShape(10.dp))
                     .padding(horizontal = 12.dp, vertical = 12.dp)
             ) {
-                if (noteText.isEmpty()) {
+                if (activeNote.isEmpty()) {
                     Text(
                         text = "记下一瞬间的光影、构图或情绪参考…",
                         color = colors.textMuted,
@@ -290,8 +502,8 @@ fun QuickImportSheet(
                     )
                 }
                 BasicTextField(
-                    value = noteText,
-                    onValueChange = { if (it.length <= 160) noteText = it },
+                    value = activeNote,
+                    onValueChange = { if (it.length <= 160) updateActiveNote(it) },
                     singleLine = true,
                     textStyle = TextStyle(color = colors.textPrimary, fontSize = 13.sp),
                     cursorBrush = SolidColor(colors.textPrimary),
@@ -301,19 +513,27 @@ fun QuickImportSheet(
 
             Spacer(Modifier.height(18.dp))
 
-            // High-Contrast Primary Button
+            // High-Contrast Primary Submit Button
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(colors.primaryButtonBg)
-                    .clickable(enabled = !pending.isSaving) {
-                        onConfirmImport(selectedTags, selectedCollection, noteText)
+                    .clickable(enabled = !batch.isSaving) {
+                        onConfirmBatchImport(
+                            applyToAll,
+                            perUriTags.toMap(),
+                            perUriCollection.toMap(),
+                            perUriNote.toMap(),
+                            sharedTags,
+                            sharedCollection,
+                            sharedNote
+                        )
                     },
                 contentAlignment = Alignment.Center
             ) {
-                if (pending.isSaving) {
+                if (batch.isSaving) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -324,7 +544,7 @@ fun QuickImportSheet(
                             color = colors.primaryButtonText
                         )
                         Text(
-                            text = "正在存入…",
+                            text = if (isBatch) "正在存入 (${batch.savedCount}/${batch.items.size})…" else "正在存入…",
                             color = colors.primaryButtonText,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
@@ -332,7 +552,7 @@ fun QuickImportSheet(
                     }
                 } else {
                     Text(
-                        text = "存入灵感库",
+                        text = if (isBatch) "批量存入 ${batch.items.size} 张" else "存入灵感库",
                         color = colors.primaryButtonText,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
