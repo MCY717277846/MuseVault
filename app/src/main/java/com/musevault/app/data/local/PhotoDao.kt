@@ -64,6 +64,25 @@ interface PhotoDao {
         }
     }
 
+    @Transaction
+    suspend fun insertBatchPhotosWithTags(
+        collections: List<String>,
+        items: List<Pair<PhotoEntity, List<String>>>
+    ) {
+        collections
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .forEach { insertCollection(CollectionEntity(name = it)) }
+
+        items.forEach { (photo, tags) ->
+            insertPhoto(photo)
+            if (tags.isNotEmpty()) {
+                insertTags(tags.distinct().map { PhotoTagEntity(photo.id, it) })
+            }
+        }
+    }
+
     @Query("UPDATE photos SET liked = :liked WHERE id = :photoId")
     suspend fun updateLiked(photoId: String, liked: Boolean)
 

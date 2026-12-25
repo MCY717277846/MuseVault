@@ -22,29 +22,38 @@ object PaletteExtractor {
 
     private val FALLBACK_PALETTE = listOf("#1C1C1E", "#3A3A3C", "#636366", "#8E8E93", "#C7C7CC")
 
-    suspend fun extractFromUri(context: Context, uri: Uri): PaletteResult =
-        withContext(Dispatchers.Default) {
-            val bitmap = decodeSampledFromUri(context, uri, maxDim = 320)
-                ?: return@withContext PaletteResult(FALLBACK_PALETTE, "mono")
-            try {
-                extractFromBitmap(bitmap)
-            } finally {
-                bitmap.recycle()
-            }
-        }
+    suspend fun extractFromUri(context: Context, uri: Uri): PaletteResult {
+        val bitmap = withContext(Dispatchers.IO) {
+            runCatching { decodeSampledFromUri(context, uri, maxDim = 320) }.getOrNull()
+        } ?: return PaletteResult(FALLBACK_PALETTE, "mono")
 
-    suspend fun extractFromFile(filePath: String): PaletteResult =
-        withContext(Dispatchers.Default) {
-            val file = File(filePath)
-            if (!file.exists()) return@withContext PaletteResult(FALLBACK_PALETTE, "mono")
-            val bitmap = decodeSampledFromFile(file, maxDim = 320)
-                ?: return@withContext PaletteResult(FALLBACK_PALETTE, "mono")
-            try {
-                extractFromBitmap(bitmap)
-            } finally {
-                bitmap.recycle()
+        return try {
+            withContext(Dispatchers.Default) {
+                runCatching { extractFromBitmap(bitmap) }
+                    .getOrDefault(PaletteResult(FALLBACK_PALETTE, "mono"))
             }
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
         }
+    }
+
+    suspend fun extractFromFile(filePath: String): PaletteResult {
+        val bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(filePath)
+                if (!file.exists()) null else decodeSampledFromFile(file, maxDim = 320)
+            }.getOrNull()
+        } ?: return PaletteResult(FALLBACK_PALETTE, "mono")
+
+        return try {
+            withContext(Dispatchers.Default) {
+                runCatching { extractFromBitmap(bitmap) }
+                    .getOrDefault(PaletteResult(FALLBACK_PALETTE, "mono"))
+            }
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    }
 
     private fun extractFromBitmap(bitmap: Bitmap): PaletteResult {
         val palette = Palette.from(bitmap)
@@ -82,7 +91,6 @@ object PaletteExtractor {
             padIndex++
         }
 
-        // Choose dominant swatch; if nearly achromatic, verify overall chromatic population
         val dominantRgb = palette.dominantSwatch?.rgb
             ?: palette.swatches.maxByOrNull { it.population }?.rgb
             ?: Color.DKGRAY
@@ -139,17 +147,21 @@ object PaletteExtractor {
 
     private fun decodeSampledFromUri(context: Context, uri: Uri, maxDim: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
         }
         val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.RGB_565
         }
-        return context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, opts)
-        }
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+        }.getOrNull()
     }
 
     private fun decodeSampledFromFile(file: File, maxDim: Int): Bitmap? {

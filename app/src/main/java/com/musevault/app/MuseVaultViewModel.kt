@@ -12,12 +12,15 @@ import com.musevault.app.data.local.PhotoWithTags
 import com.musevault.app.data.media.ExifReader
 import com.musevault.app.data.media.ImageStorageHelper
 import com.musevault.app.data.media.PaletteExtractor
+import com.musevault.app.data.media.PaletteResult
+import com.musevault.app.data.media.PeekedImageMetadata
 import com.musevault.app.data.prefs.ThemePrefs
 import com.musevault.app.ui.components.MainTab
 import com.musevault.app.ui.components.ToastMessage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -28,6 +31,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class ColorFamilyInfo(
     val id: String,
@@ -57,6 +64,7 @@ data class PendingImportItem(
 )
 
 data class PendingImportBatchState(
+    val batchId: Long = System.nanoTime(),
     val items: List<PendingImportItem>,
     val currentIndex: Int = 0,
     val isSaving: Boolean = false,
@@ -154,7 +162,6 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    // Gallery filter tags: ONLY "全部" + actual tags stored in Room
     val availableTags: StateFlow<List<String>> = dao.observeAllTags()
         .map { dbTags -> listOf(MuseVaultConstants.TAG_ALL) + dbTags }
         .stateIn(
@@ -163,7 +170,6 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
             listOf(MuseVaultConstants.TAG_ALL)
         )
 
-    // User-managed custom collections from Room
     val customCollections: StateFlow<List<CollectionEntity>> = dao.observeCollections()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -173,9 +179,18 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     private val _pendingImportBatch = MutableStateFlow<PendingImportBatchState?>(null)
     val pendingImportBatch: StateFlow<PendingImportBatchState?> = _pendingImportBatch.asStateFlow()
 
+    private var importAnalyzeJob: Job? = null
+    private var importSaveJob: Job? = null
+
     private val _toast = MutableStateFlow<ToastMessage?>(null)
     val toast: StateFlow<ToastMessage?> = _toast.asStateFlow()
     private var toastJob: Job? = null
+
+    companion object {
+        private const val SINGLE_ITEM_TIMEOUT_MS = 8_000L
+        private const val ANALYZE_MAX_CONCURRENCY = 2
+        private val FALLBACK_PALETTE = listOf("#1C1C1E", "#3A3A3C", "#636366", "#8E8E93", "#C7C7CC")
+    }
 
     fun showToast(
         text: String,
@@ -402,42 +417,61 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // ==================== Queue-Based Batch Import ====================
+    // ==================== Queue-Based Batch Import (AUD-01 / AUD-03) ====================
 
     fun prepareImportFromUris(uris: List<Uri>) {
+        if (importSaveJob?.isActive == true) {
+            showToast("正在存入上一批图片，请稍候")
+            return
+        }
         val distinctUris = uris.distinct()
         if (distinctUris.isEmpty()) return
 
+        // Cancel any previous unfinished analysis job to prevent Binder pool exhaustion
+        importAnalyzeJob?.cancel()
+
+        val batchId = System.nanoTime()
         val initialItems = distinctUris.map { PendingImportItem(sourceUri = it, isAnalyzing = true) }
-        _pendingImportBatch.value = PendingImportBatchState(items = initialItems, currentIndex = 0)
+        _pendingImportBatch.value = PendingImportBatchState(
+            batchId = batchId,
+            items = initialItems,
+            currentIndex = 0
+        )
 
         val context = getApplication<Application>()
-        distinctUris.forEach { uri ->
-            viewModelScope.launch {
-                val paletteDeferred = async { PaletteExtractor.extractFromUri(context, uri) }
-                val exifDeferred = async { ExifReader.readFromUri(context, uri) }
-                val dimDeferred = async { ImageStorageHelper.peekDimensions(context, uri) }
+        val semaphore = Semaphore(permits = ANALYZE_MAX_CONCURRENCY)
 
-                val paletteRes = paletteDeferred.await()
-                val exifRes = exifDeferred.await()
-                val (w, h) = dimDeferred.await()
+        importAnalyzeJob = viewModelScope.launch {
+            distinctUris.forEach { uri ->
+                launch {
+                    semaphore.withPermit {
+                        // Sequential per-image I/O (merged EXIF+dimensions first, then Palette)
+                        val meta = withTimeoutOrNull(SINGLE_ITEM_TIMEOUT_MS) {
+                            ImageStorageHelper.peekMetadataAndExif(context, uri)
+                        } ?: PeekedImageMetadata(0, 0, ExifReader.NO_EXIF_LABEL, "LOCAL")
 
-                _pendingImportBatch.update { batch ->
-                    if (batch == null) return@update null
-                    val updated = batch.items.map { item ->
-                        if (item.sourceUri == uri) {
-                            item.copy(
-                                isAnalyzing = false,
-                                paletteHexes = paletteRes.hexes,
-                                colorFamily = paletteRes.colorFamily,
-                                exifParams = exifRes.exifParams,
-                                cameraModel = exifRes.cameraModel,
-                                width = w,
-                                height = h
-                            )
-                        } else item
+                        val paletteRes = withTimeoutOrNull(SINGLE_ITEM_TIMEOUT_MS) {
+                            PaletteExtractor.extractFromUri(context, uri)
+                        } ?: PaletteResult(FALLBACK_PALETTE, "mono")
+
+                        _pendingImportBatch.update { batch ->
+                            if (batch == null || batch.batchId != batchId) return@update batch
+                            val updated = batch.items.map { item ->
+                                if (item.sourceUri == uri) {
+                                    item.copy(
+                                        isAnalyzing = false,
+                                        paletteHexes = paletteRes.hexes,
+                                        colorFamily = paletteRes.colorFamily,
+                                        exifParams = meta.exifParams,
+                                        cameraModel = meta.cameraModel,
+                                        width = meta.width,
+                                        height = meta.height
+                                    )
+                                } else item
+                            }
+                            batch.copy(items = updated)
+                        }
                     }
-                    batch.copy(items = updated)
                 }
             }
         }
@@ -451,7 +485,11 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun dismissImport() {
-        _pendingImportBatch.value = null
+        importAnalyzeJob?.cancel()
+        importAnalyzeJob = null
+        if (importSaveJob?.isActive != true) {
+            _pendingImportBatch.value = null
+        }
     }
 
     fun confirmBatchImport(
@@ -464,81 +502,133 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
         sharedNote: String
     ) {
         val batch = _pendingImportBatch.value ?: return
-        if (batch.isSaving) return
-        _pendingImportBatch.update { it?.copy(isSaving = true, savedCount = 0) }
+        if (batch.isSaving || importSaveJob?.isActive == true) return
 
         val context = getApplication<Application>()
-        viewModelScope.launch {
+        if (!ImageStorageHelper.hasEnoughStorageSpace(context)) {
+            showToast("本机存储空间不足，请清理后重试", dotHex = "#E06666")
+            return
+        }
+
+        // Stop background analyzer so save pipeline has uncontested I/O
+        importAnalyzeJob?.cancel()
+        importAnalyzeJob = null
+
+        val batchId = batch.batchId
+        val itemsSnapshot = batch.items
+        _pendingImportBatch.update { it?.copy(isSaving = true, savedCount = 0) }
+
+        importSaveJob = viewModelScope.launch {
             var successCount = 0
+            var skippedCount = 0
+            var dbWriteFailed = false
             var lastDotHex = "#F5F5F5"
             var lastEntity: PhotoEntity? = null
             val allUsedTags = mutableSetOf<String>()
 
-            val itemsSnapshot = _pendingImportBatch.value?.items ?: batch.items
-            for (item in itemsSnapshot) {
-                val latestItem = _pendingImportBatch.value?.items
-                    ?.find { it.sourceUri == item.sourceUri }
-                    ?: item
+            withContext(Dispatchers.IO) {
+                val readyBatch = mutableListOf<Pair<PhotoEntity, List<String>>>()
+                val collectionsToInsert = mutableListOf<String>()
+                val copiedFilePaths = mutableListOf<String>()
+                val baseTime = System.currentTimeMillis()
 
-                val tagsForItem = if (applyToAll) sharedTags else (perUriTags[item.sourceUri] ?: emptySet())
-                val colForItem = (if (applyToAll) sharedCollection else (perUriCollection[item.sourceUri] ?: "")).trim()
-                val noteForItem = (if (applyToAll) sharedNote else (perUriNote[item.sourceUri] ?: "")).trim()
+                for ((index, item) in itemsSnapshot.withIndex()) {
+                    val tagsForItem = if (applyToAll) sharedTags else (perUriTags[item.sourceUri] ?: emptySet())
+                    val colForItem = (if (applyToAll) sharedCollection else (perUriCollection[item.sourceUri] ?: "")).trim()
+                    val noteForItem = (if (applyToAll) sharedNote else (perUriNote[item.sourceUri] ?: "")).trim()
 
-                runCatching {
-                    val stored = ImageStorageHelper.copyUriToVault(context, latestItem.sourceUri)
+                    val processed = withTimeoutOrNull(SINGLE_ITEM_TIMEOUT_MS) {
+                        runCatching {
+                            val stored = ImageStorageHelper.copyUriToVault(context, item.sourceUri)
+                            try {
+                                val finalHexes: List<String>
+                                val finalColorFamily: String
+                                val finalExif: String
+                                val finalCamera: String
 
-                    // Reuse already-completed analysis results to avoid duplicate decoding
-                    val finalHexes: List<String>
-                    val finalColorFamily: String
-                    val finalExif: String
-                    val finalCamera: String
+                                if (!item.isAnalyzing) {
+                                    finalHexes = item.paletteHexes
+                                    finalColorFamily = item.colorFamily
+                                    finalExif = item.exifParams
+                                    finalCamera = item.cameraModel
+                                } else {
+                                    val paletteRes = PaletteExtractor.extractFromFile(stored.filePath)
+                                    val exifRes = ExifReader.readFromFile(stored.filePath)
+                                    finalHexes = paletteRes.hexes
+                                    finalColorFamily = paletteRes.colorFamily
+                                    finalExif = exifRes.exifParams
+                                    finalCamera = exifRes.cameraModel
+                                }
 
-                    if (!latestItem.isAnalyzing) {
-                        finalHexes = latestItem.paletteHexes
-                        finalColorFamily = latestItem.colorFamily
-                        finalExif = latestItem.exifParams
-                        finalCamera = latestItem.cameraModel
+                                val entity = PhotoEntity(
+                                    id = stored.id,
+                                    title = stored.title,
+                                    filePath = stored.filePath,
+                                    width = stored.width,
+                                    height = stored.height,
+                                    colorFamily = finalColorFamily,
+                                    paletteHexes = finalHexes.joinToString(","),
+                                    collection = colForItem,
+                                    exifParams = finalExif,
+                                    cameraModel = finalCamera,
+                                    note = noteForItem,
+                                    liked = false,
+                                    createdAt = baseTime + index
+                                )
+                                Triple(entity, finalHexes.firstOrNull().orEmpty().ifBlank { "#F5F5F5" }, stored.filePath)
+                            } catch (e: Throwable) {
+                                ImageStorageHelper.deleteFileQuietly(stored.filePath)
+                                throw e
+                            }
+                        }.getOrNull()
+                    }
+
+                    if (processed == null) {
+                        skippedCount++
                     } else {
-                        val paletteRes = PaletteExtractor.extractFromFile(stored.filePath)
-                        val exifRes = ExifReader.readFromFile(stored.filePath)
-                        finalHexes = paletteRes.hexes
-                        finalColorFamily = paletteRes.colorFamily
-                        finalExif = exifRes.exifParams
-                        finalCamera = exifRes.cameraModel
+                        val (entity, dotHex, filePath) = processed
+                        copiedFilePaths.add(filePath)
+                        if (colForItem.isNotEmpty()) collectionsToInsert.add(colForItem)
+                        readyBatch.add(entity to tagsForItem.toList())
+                        allUsedTags.addAll(tagsForItem)
+                        lastEntity = entity
+                        lastDotHex = dotHex
+                        successCount++
+                        _pendingImportBatch.update { cur ->
+                            if (cur?.batchId == batchId) cur.copy(savedCount = successCount) else cur
+                        }
                     }
+                }
 
-                    if (colForItem.isNotEmpty()) {
-                        dao.insertCollection(CollectionEntity(name = colForItem))
+                // Single @Transaction batch write to Room; clean up orphan files if DB fails
+                if (readyBatch.isNotEmpty()) {
+                    try {
+                        dao.insertBatchPhotosWithTags(collectionsToInsert, readyBatch)
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) {
+                            copiedFilePaths.forEach { ImageStorageHelper.deleteFileQuietly(it) }
+                            throw e
+                        }
+                        copiedFilePaths.forEach { ImageStorageHelper.deleteFileQuietly(it) }
+                        successCount = 0
+                        dbWriteFailed = true
                     }
-
-                    val entity = PhotoEntity(
-                        id = stored.id,
-                        title = stored.title,
-                        filePath = stored.filePath,
-                        width = stored.width,
-                        height = stored.height,
-                        colorFamily = finalColorFamily,
-                        paletteHexes = finalHexes.joinToString(","),
-                        collection = colForItem,
-                        exifParams = finalExif,
-                        cameraModel = finalCamera,
-                        note = noteForItem,
-                        liked = false,
-                        createdAt = System.currentTimeMillis()
-                    )
-                    dao.insertPhotoWithTags(entity, tagsForItem.toList())
-                    allUsedTags.addAll(tagsForItem)
-                    lastEntity = entity
-                    lastDotHex = finalHexes.firstOrNull().orEmpty().ifBlank { "#F5F5F5" }
-                    successCount++
-                    _pendingImportBatch.update { it?.copy(savedCount = successCount) }
                 }
             }
 
-            _pendingImportBatch.value = null
+            _pendingImportBatch.update { cur ->
+                if (cur?.batchId == batchId) null else cur
+            }
+            importSaveJob = null
+
+            if (dbWriteFailed) {
+                showToast("写入数据库失败，已清理临时文件", dotHex = "#E06666")
+                return@launch
+            }
 
             if (successCount == 0) {
-                showToast("入库失败，请重试", dotHex = "#E06666")
+                val failMsg = if (skippedCount > 0) "入库失败（跳过 $skippedCount 张异常图片）" else "入库失败，请重试"
+                showToast(failMsg, dotHex = "#E06666")
                 return@launch
             }
 
@@ -550,7 +640,12 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 (entity != null && f.activeColor != null && f.activeColor != entity.colorFamily) ||
                 f.searchQuery.isNotBlank()
 
-            val msg = if (successCount > 1) "已批量存入 $successCount 张灵感" else "已存入灵感库"
+            val msg = when {
+                skippedCount > 0 -> "成功 $successCount 张（跳过 $skippedCount 张异常图片）"
+                successCount > 1 -> "已批量存入 $successCount 张灵感"
+                else -> "已存入灵感库"
+            }
+
             if (hiddenByCurrentView) {
                 showToast(
                     text = msg,
@@ -565,5 +660,11 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 showToast(text = msg, dotHex = lastDotHex)
             }
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        importAnalyzeJob?.cancel()
+        importSaveJob?.cancel()
     }
 }

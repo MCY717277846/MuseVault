@@ -3,6 +3,7 @@ package com.musevault.app.data.media
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.StatFs
 import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
@@ -19,9 +20,17 @@ data class StoredImageResult(
     val height: Int
 )
 
+data class PeekedImageMetadata(
+    val width: Int,
+    val height: Int,
+    val exifParams: String,
+    val cameraModel: String
+)
+
 object ImageStorageHelper {
 
     private const val VAULT_DIR_NAME = "vault_images"
+    private const val MIN_REQUIRED_BYTES = 20L * 1024 * 1024 // 20 MB safety floor
     const val DEFAULT_UNTITLED = "未命名瞬境"
 
     private val GENERIC_FILENAME_REGEX = Regex(
@@ -35,31 +44,52 @@ object ImageStorageHelper {
         }
     }
 
-    suspend fun peekDimensions(context: Context, uri: Uri): Pair<Int, Int> =
+    fun hasEnoughStorageSpace(context: Context, minBytes: Long = MIN_REQUIRED_BYTES): Boolean {
+        return runCatching {
+            val dir = getVaultDir(context)
+            StatFs(dir.absolutePath).availableBytes >= minBytes
+        }.getOrDefault(true)
+    }
+
+    /**
+     * 合并读取 EXIF（含旋转方向与拍摄参数）及真实像素宽高，避免重复打开 EXIF 流。
+     */
+    suspend fun peekMetadataAndExif(context: Context, uri: Uri): PeekedImageMetadata =
         withContext(Dispatchers.IO) {
+            var orientation = ExifInterface.ORIENTATION_NORMAL
+            var exifMeta = ExifMetadata(ExifReader.NO_EXIF_LABEL, "LOCAL")
+
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    val exif = ExifInterface(input)
+                    orientation = exif.getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                    exifMeta = ExifReader.parseExif(exif)
+                }
+            }
+
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             runCatching {
-                context.contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, bounds)
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    BitmapFactory.decodeStream(input, null, bounds)
                 }
             }
             var w = bounds.outWidth.coerceAtLeast(1)
             var h = bounds.outHeight.coerceAtLeast(1)
-            val orientation = runCatching {
-                context.contentResolver.openInputStream(uri)?.use {
-                    ExifInterface(it).getAttributeInt(
-                        ExifInterface.TAG_ORIENTATION,
-                        ExifInterface.ORIENTATION_NORMAL
-                    )
-                }
-            }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
-
             if (isRotated90(orientation)) {
                 val tmp = w
                 w = h
                 h = tmp
             }
-            w to h
+
+            PeekedImageMetadata(
+                width = w,
+                height = h,
+                exifParams = exifMeta.exifParams,
+                cameraModel = exifMeta.cameraModel
+            )
         }
 
     suspend fun copyUriToVault(context: Context, uri: Uri): StoredImageResult =
@@ -69,22 +99,27 @@ object ImageStorageHelper {
             val ext = resolveExtension(context, uri, displayName)
             val targetFile = File(getVaultDir(context), "$id.$ext")
 
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(targetFile).use { output ->
-                    input.copyTo(output)
-                }
-            } ?: throw IllegalStateException("无法读取所选图片内容")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(targetFile).use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: throw IllegalStateException("无法读取所选图片内容")
 
-            val (w, h) = readRealDimensions(targetFile)
-            val cleanTitle = sanitizeTitle(displayName)
+                val (w, h) = readRealDimensions(targetFile)
+                val cleanTitle = sanitizeTitle(displayName)
 
-            StoredImageResult(
-                id = id,
-                title = cleanTitle,
-                filePath = targetFile.absolutePath,
-                width = w,
-                height = h
-            )
+                StoredImageResult(
+                    id = id,
+                    title = cleanTitle,
+                    filePath = targetFile.absolutePath,
+                    width = w,
+                    height = h
+                )
+            } catch (t: Throwable) {
+                deleteFileQuietly(targetFile.absolutePath)
+                throw t
+            }
         }
 
     fun sanitizeTitle(rawDisplayName: String?): String {

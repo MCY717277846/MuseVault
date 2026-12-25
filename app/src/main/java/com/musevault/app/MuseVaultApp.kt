@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -42,6 +45,8 @@ fun MuseVaultApp(
     val pendingImportBatch by viewModel.pendingImportBatch.collectAsStateWithLifecycle()
     val toast by viewModel.toast.collectAsStateWithLifecycle()
 
+    var isPickerLaunching by remember { mutableStateOf(false) }
+
     LaunchedEffect(isDarkTheme) {
         onThemeChanged(isDarkTheme)
     }
@@ -56,15 +61,23 @@ fun MuseVaultApp(
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 20)
     ) { uris ->
+        isPickerLaunching = false
         if (uris.isNotEmpty()) {
             viewModel.prepareImportFromUris(uris)
         }
     }
 
-    val launchPicker = {
-        photoPickerLauncher.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-        )
+    val launchPicker: () -> Unit = {
+        if (!isPickerLaunching && pendingImportBatch?.isSaving != true) {
+            isPickerLaunching = true
+            runCatching {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }.onFailure {
+                isPickerLaunching = false
+            }
+        }
     }
 
     MuseVaultTheme(darkTheme = isDarkTheme) {

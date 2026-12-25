@@ -48,12 +48,16 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) {
                     incomingSharedUris = listOf(uri)
                 }
+                intent.action = null
+                intent.removeExtra(Intent.EXTRA_STREAM)
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 val uris = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
                 if (!uris.isNullOrEmpty()) {
                     incomingSharedUris = uris
                 }
+                intent.action = null
+                intent.removeExtra(Intent.EXTRA_STREAM)
             }
         }
     }

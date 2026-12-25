@@ -32,7 +32,7 @@ object ExifReader {
             }.getOrNull() ?: ExifMetadata(NO_EXIF_LABEL, "LOCAL")
         }
 
-    private fun parseExif(exif: ExifInterface): ExifMetadata {
+    internal fun parseExif(exif: ExifInterface): ExifMetadata {
         val parts = mutableListOf<String>()
 
         // Focal length (prefer 35mm equivalent, fallback to raw focal length)
