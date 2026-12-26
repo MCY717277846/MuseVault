@@ -109,6 +109,9 @@ interface PhotoDao {
     @Query("SELECT * FROM collections ORDER BY createdAt ASC")
     fun observeCollections(): Flow<List<CollectionEntity>>
 
+    @Query("SELECT * FROM collections WHERE name = :name LIMIT 1")
+    suspend fun getCollectionByName(name: String): CollectionEntity?
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCollection(collection: CollectionEntity)
 
@@ -119,11 +122,14 @@ interface PhotoDao {
     suspend fun updatePhotosCollectionName(oldName: String, newName: String)
 
     @Transaction
-    suspend fun renameCollection(oldName: String, newName: String) {
-        if (oldName == newName || newName.isBlank()) return
-        insertCollection(CollectionEntity(name = newName))
+    suspend fun renameCollection(oldName: String, newName: String): Boolean {
+        if (oldName == newName || newName.isBlank()) return false
+        if (getCollectionByName(newName) != null) return false
+        val preservedCreatedAt = getCollectionByName(oldName)?.createdAt ?: System.currentTimeMillis()
+        insertCollection(CollectionEntity(name = newName, createdAt = preservedCreatedAt))
         updatePhotosCollectionName(oldName = oldName, newName = newName)
         deleteCollectionRow(name = oldName)
+        return true
     }
 
     @Transaction

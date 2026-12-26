@@ -46,6 +46,7 @@ fun MuseVaultApp(
     val toast by viewModel.toast.collectAsStateWithLifecycle()
 
     var isPickerLaunching by remember { mutableStateOf(false) }
+    var detailPhotoIdsSnapshot by remember { mutableStateOf<List<String>>(emptyList()) }
 
     LaunchedEffect(isDarkTheme) {
         onThemeChanged(isDarkTheme)
@@ -99,7 +100,12 @@ fun MuseVaultApp(
                         onDeleteTagGlobally = viewModel::deleteTagGlobally,
                         onClearCollection = viewModel::clearCollection,
                         onResetFilters = viewModel::resetFilters,
-                        onPhotoClick = viewModel::openDetail,
+                        onPhotoClick = { id ->
+                            detailPhotoIdsSnapshot = filteredPhotos
+                                .map { it.photo.id }
+                                .ifEmpty { listOf(id) }
+                            viewModel.openDetail(id)
+                        },
                         onToggleLiked = viewModel::toggleLiked,
                         onEmptyImportClick = launchPicker
                     )
@@ -136,20 +142,29 @@ fun MuseVaultApp(
             ) {
                 val targetId = detailPhotoId
                 if (targetId != null) {
-                    val detailList = filteredPhotos.ifEmpty { allPhotos }
+                    val photoById = remember(allPhotos) { allPhotos.associateBy { it.photo.id } }
+                    val detailList = remember(detailPhotoIdsSnapshot, photoById) {
+                        detailPhotoIdsSnapshot.mapNotNull { photoById[it] }
+                    }
                     DetailScreen(
                         photos = detailList,
                         initialPhotoId = targetId,
                         existingTags = availableTags,
                         customCollections = customCollections,
-                        onBack = viewModel::closeDetail,
+                        onBack = {
+                            detailPhotoIdsSnapshot = emptyList()
+                            viewModel.closeDetail()
+                        },
                         onToggleLiked = viewModel::toggleLiked,
                         onAddTag = viewModel::addTag,
                         onRemoveTag = viewModel::removeTag,
                         onUpdateNote = viewModel::updateNote,
                         onUpdateTitle = viewModel::updateTitle,
                         onUpdateCollection = viewModel::updateCollection,
-                        onDeletePhoto = viewModel::deletePhoto,
+                        onDeletePhoto = { photo ->
+                            detailPhotoIdsSnapshot = detailPhotoIdsSnapshot.filterNot { it == photo.id }
+                            viewModel.deletePhoto(photo)
+                        },
                         onShowToast = { msg, hex -> viewModel.showToast(msg, hex) }
                     )
                 }

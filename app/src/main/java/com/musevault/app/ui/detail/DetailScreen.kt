@@ -121,8 +121,15 @@ fun DetailScreen(
         photos.indexOfFirst { it.photo.id == initialPhotoId }.coerceAtLeast(0)
     }
     val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { photos.size })
-    val currentItem = photos[pagerState.currentPage.coerceIn(0, photos.lastIndex)]
+    val safePage = pagerState.currentPage.coerceIn(0, photos.lastIndex)
+    val currentItem = photos[safePage]
     val currentPhoto = currentItem.photo
+
+    LaunchedEffect(photos.size) {
+        if (photos.isNotEmpty() && pagerState.currentPage > photos.lastIndex) {
+            pagerState.scrollToPage(photos.lastIndex)
+        }
+    }
 
     var chromeHidden by remember { mutableStateOf(false) }
     var showFullscreenCue by remember { mutableStateOf(false) }
@@ -183,7 +190,7 @@ fun DetailScreen(
         // 1. Fullscreen Swipeable Photo Pager with Safe Insets
         HorizontalPager(
             state = pagerState,
-            key = { page -> photos[page].photo.id },
+            key = { page -> photos.getOrNull(page)?.photo?.id ?: page },
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(
@@ -194,7 +201,7 @@ fun DetailScreen(
                     chromeHidden = !chromeHidden
                 }
         ) { page ->
-            val item = photos[page]
+            val item = photos.getOrNull(page) ?: return@HorizontalPager
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -280,7 +287,7 @@ fun DetailScreen(
                     }
 
                     Text(
-                        text = "${pagerState.currentPage + 1} / ${photos.size}",
+                        text = "${safePage + 1} / ${photos.size}",
                         color = colors.textSecondary,
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace

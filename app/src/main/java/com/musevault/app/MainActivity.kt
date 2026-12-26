@@ -2,6 +2,7 @@ package com.musevault.app
 
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -13,6 +14,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
+import com.musevault.app.data.prefs.ThemePrefs
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 
 class MainActivity : ComponentActivity() {
 
@@ -21,7 +25,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applySystemBars(isDark = true)
+        val initialDark = runBlocking { ThemePrefs(applicationContext).isDarkTheme.first() }
+        applySystemBars(isDark = initialDark)
         handleIncomingIntent(intent)
 
         setContent {
@@ -63,6 +68,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applySystemBars(isDark: Boolean) {
+        val bgColor = if (isDark) 0xFF0A0A0A.toInt() else 0xFFF7F7F5.toInt()
+        window.setBackgroundDrawable(ColorDrawable(bgColor))
         val barStyle = if (isDark) {
             SystemBarStyle.dark(Color.TRANSPARENT)
         } else {

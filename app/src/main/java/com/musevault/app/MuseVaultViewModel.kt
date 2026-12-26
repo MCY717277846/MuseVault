@@ -26,11 +26,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -133,8 +135,10 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     private val dao = db.photoDao()
     private val themePrefs = ThemePrefs(application)
 
+    private val initialDarkTheme: Boolean = runBlocking { themePrefs.isDarkTheme.first() }
+
     val isDarkTheme: StateFlow<Boolean> = themePrefs.isDarkTheme
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initialDarkTheme)
 
     private val _activeTab = MutableStateFlow(MainTab.GALLERY)
     val activeTab: StateFlow<MainTab> = _activeTab.asStateFlow()
@@ -357,13 +361,21 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateCollection(photoId: String, collectionName: String) {
-        val clean = collectionName.trim()
+        val trimmed = collectionName.trim()
+        if (trimmed == MuseVaultConstants.COLLECTION_FAVORITES) {
+            showToast("「${MuseVaultConstants.COLLECTION_FAVORITES}」为系统保留图集名", dotHex = "#E06666")
+            return
+        }
+        if (trimmed.length > 20) {
+            showToast("图集名称不能超过 20 字", dotHex = "#E06666")
+            return
+        }
         viewModelScope.launch {
-            if (clean.isNotEmpty()) {
-                dao.insertCollection(CollectionEntity(name = clean))
+            if (trimmed.isNotEmpty()) {
+                dao.insertCollection(CollectionEntity(name = trimmed))
             }
-            dao.updateCollection(photoId, clean)
-            val label = clean.ifEmpty { MuseVaultConstants.COLLECTION_UNASSIGNED_LABEL }
+            dao.updateCollection(photoId, trimmed)
+            val label = trimmed.ifEmpty { MuseVaultConstants.COLLECTION_UNASSIGNED_LABEL }
             showToast("已归入「$label」")
         }
     }
@@ -388,7 +400,11 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (oldName == cleanNew) return
         viewModelScope.launch {
-            dao.renameCollection(oldName, cleanNew)
+            val renamed = dao.renameCollection(oldName, cleanNew)
+            if (!renamed) {
+                showToast("图集「$cleanNew」已存在", dotHex = "#E06666")
+                return@launch
+            }
             if (_filterState.value.activeCollection == oldName) {
                 _filterState.update { it.copy(activeCollection = cleanNew) }
             }
@@ -410,9 +426,6 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             dao.deletePhotoById(photo.id)
             ImageStorageHelper.deleteFileQuietly(photo.filePath)
-            if (_detailPhotoId.value == photo.id) {
-                _detailPhotoId.value = null
-            }
             showToast("已移出灵感库", dotHex = "#E06666")
         }
     }

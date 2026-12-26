@@ -2,10 +2,19 @@ package com.musevault.app.data.local
 
 import androidx.room.Embedded
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Relation
 
-@Entity(tableName = "photos")
+@Entity(
+    tableName = "photos",
+    indices = [
+        Index(value = ["collection"]),
+        Index(value = ["colorFamily"]),
+        Index(value = ["createdAt"]),
+        Index(value = ["liked"])
+    ]
+)
 data class PhotoEntity(
     @PrimaryKey val id: String,
     val title: String,
