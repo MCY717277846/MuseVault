@@ -152,10 +152,30 @@ interface PhotoDao {
 
     @Query("UPDATE photos SET contentHash = :contentHash, dHash = :dHash WHERE id = :photoId")
     suspend fun updateFingerprint(photoId: String, contentHash: String, dHash: Long?)
+
+    @Query("UPDATE photos SET colorFamily = :colorFamily, paletteHexes = :paletteHexes WHERE id = :photoId")
+    suspend fun updateColorProfile(photoId: String, colorFamily: String, paletteHexes: String)
+
+    @Transaction
+    suspend fun updateColorProfilesBatch(updates: List<ColorProfileUpdate>) {
+        updates.forEach { item ->
+            updateColorProfile(
+                photoId = item.photoId,
+                colorFamily = item.colorFamily,
+                paletteHexes = item.paletteHexes
+            )
+        }
+    }
 }
 
 data class PhotoFingerprint(
     val id: String,
     val contentHash: String,
     val dHash: Long?
+)
+
+data class ColorProfileUpdate(
+    val photoId: String,
+    val colorFamily: String,
+    val paletteHexes: String
 )

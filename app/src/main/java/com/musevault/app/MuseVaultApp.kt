@@ -77,6 +77,7 @@ fun MuseVaultApp(
     val selectedPhotoIds by viewModel.selectedPhotoIds.collectAsStateWithLifecycle()
     val detailPhotoId by viewModel.detailPhotoId.collectAsStateWithLifecycle()
     val pendingImportBatch by viewModel.pendingImportBatch.collectAsStateWithLifecycle()
+    val isRecalibratingColors by viewModel.isRecalibratingColors.collectAsStateWithLifecycle()
     val toast by viewModel.toast.collectAsStateWithLifecycle()
 
     var isPickerLaunching by remember { mutableStateOf(false) }
@@ -212,11 +213,13 @@ fun MuseVaultApp(
                         allPhotos = allPhotos,
                         customCollections = customCollections,
                         duplicateCount = duplicateAnalysis.duplicateIds.size,
+                        isRecalibratingColors = isRecalibratingColors,
                         isDarkTheme = isDarkTheme,
                         onToggleTheme = viewModel::toggleTheme,
                         onOpenCollection = viewModel::openCollection,
                         onOpenColorFamily = viewModel::openColorFromArchive,
                         onOpenDuplicates = viewModel::openDuplicatesFromCollections,
+                        onRecalibrateColors = viewModel::recalibrateAllColors,
                         onCreateCollection = viewModel::createCollection,
                         onRenameCollection = viewModel::renameCollection,
                         onDeleteCollection = viewModel::deleteCollection

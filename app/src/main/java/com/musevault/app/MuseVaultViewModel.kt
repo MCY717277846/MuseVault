@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.musevault.app.data.local.AppDatabase
 import com.musevault.app.data.local.CollectionEntity
+import com.musevault.app.data.local.ColorProfileUpdate
 import com.musevault.app.data.local.PhotoEntity
 import com.musevault.app.data.local.PhotoTagEntity
 import com.musevault.app.data.local.PhotoWithTags
@@ -21,6 +22,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -121,10 +125,11 @@ object MuseVaultConstants {
                 suggestions.add("#情绪")
                 suggestions.add("#高对比")
             }
-            else -> {
+            "mono" -> {
                 suggestions.add("#黑白")
                 suggestions.add("#留白")
             }
+            else -> Unit
         }
         if (width > 0 && height > 0) {
             val ratio = width.toFloat() / height.toFloat()
@@ -225,6 +230,10 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     private var importAnalyzeJob: Job? = null
     private var importSaveJob: Job? = null
     private var backfillJob: Job? = null
+    private var colorRecalibrationJob: Job? = null
+
+    private val _isRecalibratingColors = MutableStateFlow(false)
+    val isRecalibratingColors: StateFlow<Boolean> = _isRecalibratingColors.asStateFlow()
 
     private val _toast = MutableStateFlow<ToastMessage?>(null)
     val toast: StateFlow<ToastMessage?> = _toast.asStateFlow()
@@ -233,6 +242,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     companion object {
         private const val SINGLE_ITEM_TIMEOUT_MS = 8_000L
         private const val ANALYZE_MAX_CONCURRENCY = 2
+        private const val RECALIBRATE_BATCH_SIZE = 50
         private val FALLBACK_PALETTE = listOf("#1C1C1E", "#3A3A3C", "#636366", "#8E8E93", "#C7C7CC")
     }
 
@@ -252,6 +262,72 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
                 if (sha256.isNotEmpty()) {
                     val dHash = photo.dHash ?: PaletteExtractor.extractFromFile(photo.filePath).dHash
                     runCatching { dao.updateFingerprint(photo.id, sha256, dHash) }
+                }
+            }
+        }
+    }
+
+    /**
+     * 基于 filesDir/vault_images/ 本地私有原图（不走 ContentProvider）限流重算存量照片色卡与色系并批量回写 Room。
+     */
+    fun recalibrateAllColors() {
+        if (_isRecalibratingColors.value || colorRecalibrationJob?.isActive == true) {
+            showToast("正在重新校准色系，请稍候")
+            return
+        }
+        if (importSaveJob?.isActive == true) {
+            showToast("正在导入照片，请完成后再校准色系")
+            return
+        }
+        val targets = allPhotos.value.map { it.photo }
+        if (targets.isEmpty()) {
+            showToast("暂无可校准的照片")
+            return
+        }
+
+        _isRecalibratingColors.value = true
+        colorRecalibrationJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val semaphore = Semaphore(permits = ANALYZE_MAX_CONCURRENCY)
+                val updates = coroutineScope {
+                    targets.map { photo ->
+                        async {
+                            semaphore.withPermit {
+                                val file = File(photo.filePath)
+                                if (!file.exists()) return@withPermit null
+                                val result = withTimeoutOrNull(SINGLE_ITEM_TIMEOUT_MS) {
+                                    PaletteExtractor.extractFromFile(photo.filePath)
+                                } ?: return@withPermit null
+                                ColorProfileUpdate(
+                                    photoId = photo.id,
+                                    colorFamily = result.colorFamily,
+                                    paletteHexes = result.hexes.joinToString(",")
+                                )
+                            }
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+
+                updates.chunked(RECALIBRATE_BATCH_SIZE).forEach { chunk ->
+                    dao.updateColorProfilesBatch(chunk)
+                }
+
+                withContext(Dispatchers.Main) {
+                    if (updates.isEmpty()) {
+                        showToast("未找到可读取的本地原图", dotHex = "#E06666")
+                    } else {
+                        showToast("已重新校准 ${updates.size} 张照片的色系")
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                withContext(Dispatchers.Main) {
+                    showToast("色系重新校准失败，请稍后重试", dotHex = "#E06666")
+                }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    _isRecalibratingColors.value = false
                 }
             }
         }

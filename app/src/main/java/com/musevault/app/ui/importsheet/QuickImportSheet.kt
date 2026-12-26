@@ -247,7 +247,7 @@ fun QuickImportSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     val colorFamilyName = MuseVaultConstants.COLOR_FAMILIES
-                        .find { it.id == current.colorFamily }?.name ?: "黑白灰"
+                        .find { it.id == current.colorFamily }?.name ?: "复合色系"
                     Text(
                         text = if (current.isAnalyzing) "正在识别色彩与 EXIF…" else "色系归档 · $colorFamilyName",
                         color = colors.textPrimary,

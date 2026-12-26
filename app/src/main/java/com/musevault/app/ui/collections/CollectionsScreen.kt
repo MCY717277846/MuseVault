@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -70,11 +71,13 @@ fun CollectionsScreen(
     allPhotos: List<PhotoWithTags>,
     customCollections: List<CollectionEntity>,
     duplicateCount: Int,
+    isRecalibratingColors: Boolean,
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
     onOpenCollection: (String) -> Unit,
     onOpenColorFamily: (String) -> Unit,
     onOpenDuplicates: () -> Unit,
+    onRecalibrateColors: () -> Unit,
     onCreateCollection: (String) -> Unit,
     onRenameCollection: (String, String) -> Unit,
     onDeleteCollection: (String) -> Unit,
@@ -366,6 +369,36 @@ fun CollectionsScreen(
                         color = colors.textMuted,
                         fontSize = 11.sp
                     )
+                }
+
+                if (allPhotos.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(colors.border)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isRecalibratingColors, onClick = onRecalibrateColors)
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isRecalibratingColors) "正在重新校准色系…" else "重新校准色系",
+                            color = if (isRecalibratingColors) colors.textMuted else colors.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = "重新校准色系",
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
 
                 if (duplicateCount > 0) {
