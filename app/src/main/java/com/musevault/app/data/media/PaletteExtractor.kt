@@ -3,15 +3,16 @@ package com.musevault.app.data.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Color
 import android.net.Uri
 import androidx.palette.graphics.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.cbrt
+import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 data class PaletteResult(
@@ -24,7 +25,19 @@ object PaletteExtractor {
 
     private val FALLBACK_PALETTE = listOf("#1C1C1E", "#3A3A3C", "#636366", "#8E8E93", "#C7C7CC")
 
+    private const val DHASH_MIN_LUMA_STD_DEV = 12.0
+    private const val DHASH_MIN_STRONG_GRAD_DIFF = 6
+    private const val DHASH_MIN_STRONG_GRAD_COUNT = 10
+    private const val DHASH_MIN_BIT_ONES = 6
+    private const val DHASH_MAX_BIT_ONES = 58
+
     fun hammingDistance(a: Long, b: Long): Int = java.lang.Long.bitCount(a xor b)
+
+    /**
+     * 低纹理 / 退化指纹保护：拦截全 0、全 1 或单调渐变产生的极端 bit 分布（ones 不在 6..58）。
+     */
+    fun isDiscriminativeDHash(dHash: Long?): Boolean =
+        dHash != null && java.lang.Long.bitCount(dHash) in DHASH_MIN_BIT_ONES..DHASH_MAX_BIT_ONES
 
     suspend fun extractFromUri(context: Context, uri: Uri): PaletteResult {
         val bitmap = withContext(Dispatchers.IO) {
@@ -133,31 +146,56 @@ object PaletteExtractor {
 
     /**
      * 复用降采样小图计算 64-bit 差异感知哈希（9×8 灰度图横向梯度比较，耗时 < 1ms）。
+     * 增加低纹理保护：若亮度标准差 < 12、有效横向梯度数 < 10 或位平衡超出 [6, 58]，
+     * 返回 null（不参与模糊 dHash 疑似重复聚类，仍保留精确 SHA-256 去重）。
      */
-    private fun computeDHash64(source: Bitmap): Long {
+    private fun computeDHash64(source: Bitmap): Long? {
         val scaled = Bitmap.createScaledBitmap(source, 9, 8, true)
         return try {
             val pixels = IntArray(9 * 8)
             scaled.getPixels(pixels, 0, 9, 0, 0, 9, 8)
-            var hash = 0L
-            var bit = 0
-            for (y in 0 until 8) {
-                val rowOffset = y * 9
-                for (x in 0 until 8) {
-                    val left = luminance(pixels[rowOffset + x])
-                    val right = luminance(pixels[rowOffset + x + 1])
-                    if (left > right) {
-                        hash = hash or (1L shl bit)
-                    }
-                    bit++
-                }
-            }
-            hash
+            val lum = IntArray(9 * 8) { idx -> luminance(pixels[idx]) }
+            computeDHashFromLuminance(lum)
         } finally {
             if (scaled !== source && !scaled.isRecycled) {
                 scaled.recycle()
             }
         }
+    }
+
+    internal fun computeDHashFromLuminance(lum: IntArray): Long? {
+        if (lum.size != 9 * 8) return null
+        var sum = 0.0
+        for (v in lum) sum += v
+        val mean = sum / lum.size
+        var varSum = 0.0
+        for (v in lum) {
+            val d = v - mean
+            varSum += d * d
+        }
+        val stdDev = sqrt(varSum / lum.size)
+        if (stdDev < DHASH_MIN_LUMA_STD_DEV) return null
+
+        var hash = 0L
+        var bit = 0
+        var strongGradCount = 0
+        for (y in 0 until 8) {
+            val rowOffset = y * 9
+            for (x in 0 until 8) {
+                val left = lum[rowOffset + x]
+                val right = lum[rowOffset + x + 1]
+                if (abs(left - right) >= DHASH_MIN_STRONG_GRAD_DIFF) {
+                    strongGradCount++
+                }
+                if (left > right) {
+                    hash = hash or (1L shl bit)
+                }
+                bit++
+            }
+        }
+        if (strongGradCount < DHASH_MIN_STRONG_GRAD_COUNT) return null
+        if (!isDiscriminativeDHash(hash)) return null
+        return hash
     }
 
     private fun luminance(pixel: Int): Int {
@@ -167,64 +205,118 @@ object PaletteExtractor {
         return (r * 77 + g * 150 + b * 29) ushr 8
     }
 
+    // ==================== OKLab Perceptual 12-Color Classification ====================
+
     private val NEUTRAL_BUCKETS = setOf("white", "gray", "black")
+    private const val OKLAB_BLACK_L_THRESHOLD = 0.16
+    private const val OKLAB_NEUTRAL_CHROMA_THRESHOLD = 0.026
+    private const val OKLAB_CHROMA_DIST_WEIGHT = 2.5
 
-    internal data class ColorSample(
-        val hue: Float,
-        val sat: Float,
-        val value: Float,
-        val population: Int
-    )
+    internal data class OkLab(val l: Double, val a: Double, val b: Double) {
+        val chroma: Double get() = hypot(a, b)
+    }
 
-    private data class ColorAnchor(
-        val id: String,
-        val hue: Float,
-        val sat: Float,
-        val value: Float,
-        val isNeutral: Boolean = false
-    )
+    internal data class RgbSample(val rgb: Int, val population: Int)
+
+    private data class OkLabPrototype(val id: String, val lab: OkLab)
 
     /**
-     * 12 色标准参考锚点（HSV），用于在多色块聚合时结合像素占比计算锚点贴合度权重。
+     * 12 色 OKLab 标准多原型锚点（由典型 sRGB 色值转换至 OKLab 空间）：
+     * - 覆盖宽色域子态（如深咖/胡桃/焦糖棕、堇紫/暗梅紫/红紫/薰衣草紫、浅/中/深灰与纯黑/炭黑），
+     *   消除 HSV 区间硬切导致的交界跳变与盲区。
      */
-    private val COLOR_ANCHORS: Map<String, ColorAnchor> = mapOf(
-        "red" to ColorAnchor("red", 2f, 0.72f, 0.76f),
-        "orange" to ColorAnchor("orange", 27f, 0.74f, 0.85f),
-        "yellow" to ColorAnchor("yellow", 50f, 0.68f, 0.86f),
-        "green" to ColorAnchor("green", 136f, 0.48f, 0.56f),
-        "cyan" to ColorAnchor("cyan", 180f, 0.54f, 0.62f),
-        "blue" to ColorAnchor("blue", 218f, 0.60f, 0.70f),
-        "purple" to ColorAnchor("purple", 276f, 0.48f, 0.64f),
-        "pink" to ColorAnchor("pink", 334f, 0.38f, 0.84f),
-        "brown" to ColorAnchor("brown", 26f, 0.55f, 0.44f),
-        "white" to ColorAnchor("white", 0f, 0.02f, 0.96f, isNeutral = true),
-        "gray" to ColorAnchor("gray", 0f, 0.02f, 0.54f, isNeutral = true),
-        "black" to ColorAnchor("black", 0f, 0.02f, 0.12f, isNeutral = true)
-    )
+    private val CHROMATIC_PROTOTYPES: List<OkLabPrototype> = listOf(
+        // Red
+        "red" to 0xD62828, "red" to 0xB83232, "red" to 0x7A1620,
+        // Orange
+        "orange" to 0xE67E22, "orange" to 0xF2994A, "orange" to 0xD96B27,
+        // Yellow
+        "yellow" to 0xE8C547, "yellow" to 0xF2DA5E, "yellow" to 0xF7E6A1,
+        // Green
+        "green" to 0x3D8B4E, "green" to 0x1A3B24, "green" to 0x6EA864,
+        // Cyan
+        "cyan" to 0x2FA4A9, "cyan" to 0x133B3D, "cyan" to 0x6CC4C4,
+        // Blue
+        "blue" to 0x356AC3, "blue" to 0x142645, "blue" to 0x638EC9,
+        // Purple (violet / dark plum / reddish-purple / lavender)
+        "purple" to 0x7B52AB, "purple" to 0x4E224A, "purple" to 0x6B2D5C, "purple" to 0xB894C9,
+        // Pink (dusty rose / blush / rose pink)
+        "pink" to 0xD988A6, "pink" to 0xF4B6C4, "pink" to 0xE86DA4,
+        // Brown (espresso / walnut / caramel / warm taupe)
+        "brown" to 0x3B2314, "brown" to 0x6B4423, "brown" to 0x9E6E47, "brown" to 0x5C4033
+    ).map { (id, rgb) -> OkLabPrototype(id, rgbToOkLab(rgb)) }
+
+    private val NEUTRAL_PROTOTYPES: List<OkLabPrototype> = listOf(
+        "white" to 0xFAFAFA, "white" to 0xEAEAEA,
+        "gray" to 0xB8B8B8, "gray" to 0x808080, "gray" to 0x4C4C4C,
+        "black" to 0x121212, "black" to 0x262628
+    ).map { (id, rgb) -> OkLabPrototype(id, rgbToOkLab(rgb)) }
+
+    internal fun rgbToOkLab(colorInt: Int): OkLab {
+        val r = srgbToLinear(((colorInt ushr 16) and 0xFF) / 255.0)
+        val g = srgbToLinear(((colorInt ushr 8) and 0xFF) / 255.0)
+        val b = srgbToLinear((colorInt and 0xFF) / 255.0)
+
+        val l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b
+        val m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b
+        val s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b
+
+        val lRoot = cbrt(l)
+        val mRoot = cbrt(m)
+        val sRoot = cbrt(s)
+
+        return OkLab(
+            l = 0.2104542553 * lRoot + 0.7936177850 * mRoot - 0.0040720468 * sRoot,
+            a = 1.9779984951 * lRoot - 2.4285922050 * mRoot + 0.4505937099 * sRoot,
+            b = 0.0259040371 * lRoot + 0.7827717662 * mRoot - 0.8086757660 * sRoot
+        )
+    }
+
+    private fun srgbToLinear(c: Double): Double =
+        if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+
+    private fun okLabDistance(a: OkLab, b: OkLab): Double {
+        val dl = a.l - b.l
+        val da = a.a - b.a
+        val db = a.b - b.b
+        return sqrt(dl * dl + OKLAB_CHROMA_DIST_WEIGHT * (da * da + db * db))
+    }
+
+    internal fun classifyOkLab(lab: OkLab): Pair<String, Double> {
+        if (lab.l < OKLAB_BLACK_L_THRESHOLD) {
+            return "black" to abs(lab.l - 0.12)
+        }
+        val pool = if (lab.chroma < OKLAB_NEUTRAL_CHROMA_THRESHOLD) {
+            NEUTRAL_PROTOTYPES
+        } else {
+            CHROMATIC_PROTOTYPES
+        }
+        var bestId = "gray"
+        var bestDist = Double.MAX_VALUE
+        for (proto in pool) {
+            val d = okLabDistance(lab, proto.lab)
+            if (d < bestDist) {
+                bestDist = d
+                bestId = proto.id
+            }
+        }
+        return bestId to bestDist
+    }
+
+    fun classifyColorFamily(colorInt: Int): String = classifyOkLab(rgbToOkLab(colorInt)).first
 
     /**
-     * 基于 Palette.swatches 的锚点距离 + 互斥聚合（12 色客观检索）：
-     * 1. 每个色块先经互斥规则 classifyHsv 落入唯一桶，再按 population × areaFactor × chromaWeight × anchorAffinity 累计得分；
-     *    小占比角落高饱和色块（share < 3% / < 6%）施加面积衰减，防止抢票。
-     * 2. 中性色门控同时保留高饱和显著色块防污染（vividAccentShare < 4.5%）及暖褐/紫调主导保护
-     *    （warmBrownOrPurpleShare < 14%），避免暖棕/紫调摄影或拼贴被洗成 gray。
+     * 基于 OKLab 感知距离的互斥多色块聚合：
+     * 1. 每个色块转 OKLab 匹配唯一 12 色原型并计算贴合度 affinity = 1 / (1 + 3.2 * dist)；
+     * 2. 结合像素占比（population）、小占比角落衰减（areaFactor）与 OKLab 彩度权重累计得分；
+     * 3. 中性色门控保留高饱和显著色块防污染与暖棕/紫调防洗灰保护。
      */
     internal fun classifySwatches(swatches: List<Palette.Swatch>): String {
         if (swatches.isEmpty()) return "gray"
-        val hsv = FloatArray(3)
-        val samples = swatches.map { swatch ->
-            Color.colorToHSV(swatch.rgb, hsv)
-            ColorSample(
-                hue = hsv[0],
-                sat = hsv[1],
-                value = hsv[2],
-                population = swatch.population
-            )
-        }
-        return classifyWeightedSamples(samples)
+        return classifyRgbSamples(swatches.map { RgbSample(it.rgb, it.population) })
     }
 
-    internal fun classifyWeightedSamples(samples: List<ColorSample>): String {
+    internal fun classifyRgbSamples(samples: List<RgbSample>): String {
         val totalPopulation = samples.sumOf { it.population.toLong() }
         if (totalPopulation <= 0L) return "gray"
 
@@ -237,18 +329,19 @@ object PaletteExtractor {
         for (sample in samples) {
             if (sample.population <= 0) continue
             val share = sample.population.toDouble() / totalPopulation.toDouble()
-            val bucket = classifyHsv(sample.hue, sample.sat, sample.value)
-            val affinity = anchorAffinity(bucket, sample.hue, sample.sat, sample.value)
+            val lab = rgbToOkLab(sample.rgb)
+            val (bucket, minDist) = classifyOkLab(lab)
+            val affinity = 1.0 / (1.0 + 3.2 * minDist)
 
             if (bucket in NEUTRAL_BUCKETS) {
                 neutralShare += share
                 neutralScores[bucket] = (neutralScores[bucket] ?: 0.0) + share * affinity
             } else {
-                // 仅面积 >= 2.5% 的高饱和色块计入显著色块，过滤角落极小噪点
-                if (share >= 0.025 && sample.sat >= 0.42f && sample.value >= 0.25f) {
+                val chroma = lab.chroma
+                if (share >= 0.025 && chroma >= 0.11 && lab.l >= 0.30) {
                     vividAccentShare += share
                 }
-                if ((bucket == "brown" || bucket == "purple") && sample.sat >= 0.16f && sample.value >= 0.14f) {
+                if ((bucket == "brown" || bucket == "purple") && chroma >= 0.032 && lab.l >= 0.20) {
                     warmBrownOrPurpleShare += share
                 }
                 val areaFactor = when {
@@ -256,7 +349,7 @@ object PaletteExtractor {
                     share < 0.06 -> 0.80
                     else -> 1.0
                 }
-                val chromaWeight = 0.55 + 0.75 * sqrt((sample.sat * sample.value).toDouble().coerceAtLeast(0.0))
+                val chromaWeight = 0.55 + 1.35 * sqrt(chroma)
                 val score = share * areaFactor * chromaWeight * affinity
                 chromaticScores[bucket] = (chromaticScores[bucket] ?: 0.0) + score
             }
@@ -274,90 +367,6 @@ object PaletteExtractor {
         return chromaticScores.maxByOrNull { it.value }?.key
             ?: neutralScores.maxByOrNull { it.value }?.key
             ?: "gray"
-    }
-
-    private fun anchorAffinity(bucket: String, hue: Float, sat: Float, value: Float): Double {
-        val anchor = COLOR_ANCHORS[bucket] ?: return 1.0
-        val dist = if (anchor.isNeutral) {
-            val dv = (value - anchor.value).toDouble() / 0.35
-            val ds = (sat - anchor.sat).toDouble() / 0.15
-            sqrt(dv * dv + ds * ds)
-        } else {
-            val dh = circularHueDistance(hue, anchor.hue).toDouble() / 45.0
-            val ds = (sat - anchor.sat).toDouble() / 0.60
-            val dv = (value - anchor.value).toDouble() / 0.55
-            sqrt(dh * dh + 0.6 * ds * ds + 0.6 * dv * dv)
-        }
-        return 1.0 / (1.0 + 0.45 * dist)
-    }
-
-    private fun circularHueDistance(a: Float, b: Float): Float {
-        val diff = abs(((a % 360f) + 360f) % 360f - ((b % 360f) + 360f) % 360f)
-        return min(diff, 360f - diff)
-    }
-
-    /**
-     * 12 色客观 HSV 互斥无重叠分桶规则（覆盖全 [0,360) × [0,1] × [0,1]，无盲区、无 "other" 兜底）：
-     * 1. 纯暗黑/暗浊保护：V < 0.10，或 (V < 0.16 && S < 0.30) -> black（保护深棕/深绿/深青/深蓝夜景不被吞黑）
-     * 2. 中性色严格门控：
-     *    - white（白）：(S < 0.08 && V >= 0.85)，或 (S < 0.11 && V >= 0.95)（防止奶油/象牙白高光被洗白）
-     *    - black（黑）：S < 0.12 && V < 0.24
-     *    - gray（灰）：S < 0.12 && V >= 0.24（排除上方 white）
-     * 3. 棕（brown，优先于 orange/yellow）：H in [12, 48) 且 (V < 0.58 || (V < 0.68 && S < 0.55))
-     * 4. 粉 / 紫 / 红互斥拆分：
-     *    - pink（粉）：H in [318, 346) && V >= 0.48，或 (H >= 346 || H < 12) && V >= 0.72 && S <= 0.45（防误吃正红）
-     *    - purple（紫）：H in [258, 318)，或 H in [318, 334) && V < 0.48
-     *    - red（红）：(H >= 346 || H < 12) 其余部分，或 H in [334, 346) && V < 0.48
-     * 5. 其余色相环严格连续互斥：
-     *    - orange（橙）：H in [12, 42)
-     *    - yellow（黄）：H in [42, 70)
-     *    - green（绿）：H in [70, 162)
-     *    - cyan（青）：H in [162, 200)
-     *    - blue（蓝）：H in [200, 258)
-     */
-    fun classifyColorFamily(colorInt: Int): String {
-        val hsv = FloatArray(3)
-        Color.colorToHSV(colorInt, hsv)
-        return classifyHsv(hsv[0], hsv[1], hsv[2])
-    }
-
-    internal fun classifyHsv(hue: Float, sat: Float, value: Float): String {
-        val h = ((hue % 360f) + 360f) % 360f
-
-        // 1. Pure dark / dark-muddy gate (preserves deep brown/green/cyan/blue with S >= 0.30 & V >= 0.10)
-        if (value < 0.10f) return "black"
-        if (value < 0.16f && sat < 0.30f) return "black"
-
-        // 2. Strict neutral gate (tight white saturation cap avoids washing cream/ivory highlights)
-        if (sat < 0.08f && value >= 0.85f) return "white"
-        if (sat < 0.11f && value >= 0.95f) return "white"
-        if (sat < 0.12f) {
-            return if (value < 0.24f) "black" else "gray"
-        }
-
-        // 3. Brown (prioritized over orange/yellow; covers deep espresso & caramel brown)
-        if (h >= 12f && h < 48f && (value < 0.58f || (value < 0.68f && sat < 0.55f))) {
-            return "brown"
-        }
-
-        // 4. Pink / Purple / Red mutually exclusive split
-        if ((h >= 318f && h < 346f && value >= 0.48f) ||
-            ((h >= 346f || h < 12f) && value >= 0.72f && sat <= 0.45f)
-        ) {
-            return "pink"
-        }
-        if (h >= 318f && h < 334f && value < 0.48f) return "purple"
-        if (h >= 334f || h < 12f) return "red"
-
-        // 5. Remaining contiguous hue wheel
-        return when {
-            h < 42f -> "orange"
-            h < 70f -> "yellow"
-            h < 162f -> "green"
-            h < 200f -> "cyan"
-            h < 258f -> "blue"
-            else -> "purple"
-        }
     }
 
     private fun colorIntToHex(colorInt: Int): String {

@@ -156,8 +156,8 @@ interface PhotoDao {
     @Query("UPDATE photos SET colorFamily = :colorFamily WHERE id = :photoId")
     suspend fun updateColorFamily(photoId: String, colorFamily: String)
 
-    @Query("UPDATE photos SET colorFamily = :colorFamily, paletteHexes = :paletteHexes WHERE id = :photoId")
-    suspend fun updateColorProfile(photoId: String, colorFamily: String, paletteHexes: String)
+    @Query("UPDATE photos SET colorFamily = :colorFamily, paletteHexes = :paletteHexes, dHash = :dHash WHERE id = :photoId")
+    suspend fun updateColorProfile(photoId: String, colorFamily: String, paletteHexes: String, dHash: Long?)
 
     @Transaction
     suspend fun updateColorProfilesBatch(updates: List<ColorProfileUpdate>) {
@@ -165,7 +165,8 @@ interface PhotoDao {
             updateColorProfile(
                 photoId = item.photoId,
                 colorFamily = item.colorFamily,
-                paletteHexes = item.paletteHexes
+                paletteHexes = item.paletteHexes,
+                dHash = item.dHash
             )
         }
     }
@@ -180,5 +181,6 @@ data class PhotoFingerprint(
 data class ColorProfileUpdate(
     val photoId: String,
     val colorFamily: String,
-    val paletteHexes: String
+    val paletteHexes: String,
+    val dHash: Long?
 )

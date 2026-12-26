@@ -329,7 +329,8 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
                                 ColorProfileUpdate(
                                     photoId = photo.id,
                                     colorFamily = result.colorFamily,
-                                    paletteHexes = result.hexes.joinToString(",")
+                                    paletteHexes = result.hexes.joinToString(","),
+                                    dHash = result.dHash
                                 )
                             }
                         }
@@ -364,6 +365,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     /**
      * 使用并查集将精确 SHA-256 与视觉 dHash (<= 5) 聚类为重复组，
      * 每组按「像素面积最大 > 文件体积最大 > 创建时间最新」标出 1 张建议保留，绝不自动删除。
+     * 低纹理保护：跳过非区分性/退化 dHash，避免纯色或低纹理素材被误判为疑似重复。
      */
     private fun analyzeDuplicates(photos: List<PhotoWithTags>): DuplicateAnalysis {
         val n = photos.size
@@ -394,11 +396,13 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
-        // Layer 2: 64-bit dHash Hamming distance <= 5
+        // Layer 2: 64-bit dHash Hamming distance <= 5 (with low-texture / degenerate guard)
         for (i in 0 until n) {
-            val h1 = photos[i].photo.dHash ?: continue
+            val h1 = photos[i].photo.dHash
+            if (h1 == null || !PaletteExtractor.isDiscriminativeDHash(h1)) continue
             for (j in i + 1 until n) {
-                val h2 = photos[j].photo.dHash ?: continue
+                val h2 = photos[j].photo.dHash
+                if (h2 == null || !PaletteExtractor.isDiscriminativeDHash(h2)) continue
                 if (PaletteExtractor.hammingDistance(h1, h2) <= MuseVaultConstants.DHASH_SIMILAR_THRESHOLD) {
                     union(i, j)
                 }
@@ -1076,7 +1080,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
                     .mapNotNull { it.contentHash.takeIf(String::isNotBlank) }
                     .toMutableSet()
                 val seenDHashes = existingFingerprints
-                    .mapNotNull { it.dHash }
+                    .mapNotNull { it.dHash?.takeIf(PaletteExtractor::isDiscriminativeDHash) }
                     .toMutableList()
 
                 val readyBatch = mutableListOf<Pair<PhotoEntity, List<String>>>()
@@ -1145,15 +1149,16 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
                     } else {
                         val (entity, dotHex, filePath) = processed
                         val isExactDup = entity.contentHash.isNotEmpty() && entity.contentHash in seenHashes
-                        val isVisualDup = !isExactDup && entity.dHash != null &&
+                        val entityDHash = entity.dHash?.takeIf(PaletteExtractor::isDiscriminativeDHash)
+                        val isVisualDup = !isExactDup && entityDHash != null &&
                             seenDHashes.any {
-                                PaletteExtractor.hammingDistance(it, entity.dHash) <= MuseVaultConstants.DHASH_SIMILAR_THRESHOLD
+                                PaletteExtractor.hammingDistance(it, entityDHash) <= MuseVaultConstants.DHASH_SIMILAR_THRESHOLD
                             }
                         if (isExactDup || isVisualDup) {
                             duplicateCount++
                         }
                         if (entity.contentHash.isNotEmpty()) seenHashes.add(entity.contentHash)
-                        if (entity.dHash != null) seenDHashes.add(entity.dHash)
+                        if (entityDHash != null) seenDHashes.add(entityDHash)
 
                         copiedFilePaths.add(filePath)
                         if (colForItem.isNotEmpty()) collectionsToInsert.add(colForItem)
