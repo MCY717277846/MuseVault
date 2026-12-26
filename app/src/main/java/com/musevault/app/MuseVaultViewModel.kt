@@ -39,6 +39,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 
 data class ColorFamilyInfo(
     val id: String,
@@ -56,6 +57,12 @@ data class GalleryFilterState(
     val searchQuery: String = "",
     val colorBarOpen: Boolean = false,
     val searchOpen: Boolean = false
+)
+
+data class DuplicateAnalysis(
+    val duplicateIds: Set<String> = emptySet(),
+    val recommendedKeepIds: Set<String> = emptySet(),
+    val nonRecommendedDuplicateIds: Set<String> = emptySet()
 )
 
 data class PendingImportItem(
@@ -95,9 +102,6 @@ object MuseVaultConstants {
         ColorFamilyInfo("mono", "黑白灰", "#8A8A8A", "光影 · 留白 · 极简构成")
     )
 
-    /**
-     * 轻量本地推荐标签（基于色系桶与画幅比例，仅作可选建议，不强制预置）
-     */
     fun suggestLocalTags(colorFamily: String, width: Int, height: Int): List<String> {
         val suggestions = mutableListOf<String>()
         when (colorFamily) {
@@ -155,11 +159,11 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     val allPhotos: StateFlow<List<PhotoWithTags>> = dao.observeAllPhotos()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    // Duplicate photo IDs computed off main thread (exact SHA-256 or dHash Hamming distance <= 5)
-    val duplicatePhotoIds: StateFlow<Set<String>> = allPhotos
-        .map { list -> computeDuplicatePhotoIds(list) }
-        .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+    // Duplicate group analysis with per-group "建议保留" winner (UX-1.3-3)
+    val duplicateAnalysis: StateFlow<DuplicateAnalysis> = allPhotos
+        .map { list -> analyzeDuplicates(list) }
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DuplicateAnalysis())
 
     private val daoFilteredPhotos = _filterState
         .flatMapLatest { f ->
@@ -179,14 +183,18 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
     val filteredPhotos: StateFlow<List<PhotoWithTags>> = combine(
         daoFilteredPhotos,
-        duplicatePhotoIds,
+        duplicateAnalysis,
         _filterState
-    ) { list, dupIds, f ->
+    ) { list, analysis, f ->
         if (!f.duplicateOnly) {
             list
         } else {
-            list.filter { it.photo.id in dupIds }
-                .sortedBy { it.photo.contentHash.ifBlank { it.photo.dHash?.toString() ?: it.photo.id } }
+            list.filter { it.photo.id in analysis.duplicateIds }
+                .sortedWith(
+                    compareBy<PhotoWithTags> {
+                        it.photo.contentHash.ifBlank { it.photo.dHash?.toString() ?: it.photo.id }
+                    }.thenByDescending { it.photo.id in analysis.recommendedKeepIds }
+                )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -200,6 +208,13 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
     val customCollections: StateFlow<List<CollectionEntity>> = dao.observeCollections()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    // Multi-selection mode state (UX-1.3-2 / UX-1.3-3)
+    private val _isSelectionMode = MutableStateFlow(false)
+    val isSelectionMode: StateFlow<Boolean> = _isSelectionMode.asStateFlow()
+
+    private val _selectedPhotoIds = MutableStateFlow<Set<String>>(emptySet())
+    val selectedPhotoIds: StateFlow<Set<String>> = _selectedPhotoIds.asStateFlow()
 
     private val _detailPhotoId = MutableStateFlow<String?>(null)
     val detailPhotoId: StateFlow<String?> = _detailPhotoId.asStateFlow()
@@ -227,7 +242,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun startLazyFingerprintBackfill() {
         backfillJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(1_500L) // Wait until cold start settles
+            delay(1_500L)
             val missing = runCatching { dao.getPhotosMissingFingerprint() }.getOrDefault(emptyList())
             for (photo in missing) {
                 if (importSaveJob?.isActive == true) {
@@ -242,33 +257,79 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private fun computeDuplicatePhotoIds(photos: List<PhotoWithTags>): Set<String> {
-        if (photos.size < 2) return emptySet()
-        val dupIds = mutableSetOf<String>()
+    /**
+     * 使用并查集将精确 SHA-256 与视觉 dHash (<= 5) 聚类为重复组，
+     * 每组按「像素面积最大 > 文件体积最大 > 创建时间最新」标出 1 张建议保留，绝不自动删除。
+     */
+    private fun analyzeDuplicates(photos: List<PhotoWithTags>): DuplicateAnalysis {
+        val n = photos.size
+        if (n < 2) return DuplicateAnalysis()
 
-        // Layer 1: Exact SHA-256 contentHash duplicates
-        photos
-            .filter { it.photo.contentHash.isNotBlank() }
-            .groupBy { it.photo.contentHash }
-            .values
-            .filter { it.size >= 2 }
-            .forEach { group -> group.forEach { dupIds.add(it.photo.id) } }
+        val parent = IntArray(n) { it }
+        fun find(x: Int): Int {
+            var cur = x
+            while (parent[cur] != cur) {
+                parent[cur] = parent[parent[cur]]
+                cur = parent[cur]
+            }
+            return cur
+        }
+        fun union(a: Int, b: Int) {
+            val ra = find(a)
+            val rb = find(b)
+            if (ra != rb) parent[ra] = rb
+        }
 
-        // Layer 2: Visual 64-bit dHash similarity (Hamming distance <= 5)
-        val withDHash = photos.filter { it.photo.dHash != null }
-        for (i in 0 until withDHash.size) {
-            val p1 = withDHash[i].photo
-            val h1 = p1.dHash ?: continue
-            for (j in i + 1 until withDHash.size) {
-                val p2 = withDHash[j].photo
-                val h2 = p2.dHash ?: continue
+        // Layer 1: Exact contentHash grouping
+        val byHash = HashMap<String, Int>()
+        for (i in 0 until n) {
+            val h = photos[i].photo.contentHash
+            if (h.isNotBlank()) {
+                val first = byHash.putIfAbsent(h, i)
+                if (first != null) union(first, i)
+            }
+        }
+
+        // Layer 2: 64-bit dHash Hamming distance <= 5
+        for (i in 0 until n) {
+            val h1 = photos[i].photo.dHash ?: continue
+            for (j in i + 1 until n) {
+                val h2 = photos[j].photo.dHash ?: continue
                 if (PaletteExtractor.hammingDistance(h1, h2) <= MuseVaultConstants.DHASH_SIMILAR_THRESHOLD) {
-                    dupIds.add(p1.id)
-                    dupIds.add(p2.id)
+                    union(i, j)
                 }
             }
         }
-        return dupIds
+
+        val groups = HashMap<Int, MutableList<PhotoEntity>>()
+        for (i in 0 until n) {
+            groups.getOrPut(find(i)) { mutableListOf() }.add(photos[i].photo)
+        }
+
+        val dupIds = mutableSetOf<String>()
+        val keepIds = mutableSetOf<String>()
+        val nonKeepIds = mutableSetOf<String>()
+
+        groups.values.filter { it.size >= 2 }.forEach { group ->
+            val winner = group.maxWith(
+                compareBy<PhotoEntity> { it.width.toLong() * it.height.toLong() }
+                    .thenBy { runCatching { File(it.filePath).length() }.getOrDefault(0L) }
+                    .thenBy { it.createdAt }
+            )
+            keepIds.add(winner.id)
+            group.forEach { p ->
+                dupIds.add(p.id)
+                if (p.id != winner.id) {
+                    nonKeepIds.add(p.id)
+                }
+            }
+        }
+
+        return DuplicateAnalysis(
+            duplicateIds = dupIds,
+            recommendedKeepIds = keepIds,
+            nonRecommendedDuplicateIds = nonKeepIds
+        )
     }
 
     fun showToast(
@@ -303,8 +364,30 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /**
+     * UX-1.3-4 & UX-1.3-6：
+     * - 离开画廊切 Tab 时：仅当无生效条件（activeColor == null && searchQuery.isBlank()）才折叠色环/搜索栏；
+     * - 同步清理一次性钻取标记 openedFromTab 与 duplicateOnly，避免切 Tab 形成循环残留感。
+     */
     fun selectTab(tab: MainTab) {
+        if (tab == _activeTab.value) return
+        exitSelectionMode()
+        if (_activeTab.value == MainTab.GALLERY && tab != MainTab.GALLERY) {
+            _filterState.update { cur ->
+                val hasActiveCriteria = cur.activeColor != null || cur.searchQuery.isNotBlank()
+                cur.copy(
+                    colorBarOpen = if (hasActiveCriteria) cur.colorBarOpen else false,
+                    searchOpen = if (hasActiveCriteria) cur.searchOpen else false,
+                    openedFromTab = null,
+                    duplicateOnly = false
+                )
+            }
+        }
         _activeTab.value = tab
+    }
+
+    fun collapseFilterBars() {
+        _filterState.update { it.copy(colorBarOpen = false, searchOpen = false) }
     }
 
     fun selectTag(tag: String) {
@@ -330,6 +413,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openCollection(collectionName: String) {
+        exitSelectionMode()
         _filterState.update {
             it.copy(
                 activeCollection = collectionName,
@@ -344,6 +428,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openColorFromArchive(colorId: String) {
+        exitSelectionMode()
         _filterState.update {
             it.copy(
                 activeCollection = null,
@@ -359,6 +444,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openDuplicatesFromCollections() {
+        exitSelectionMode()
         _filterState.update {
             it.copy(
                 activeCollection = null,
@@ -374,6 +460,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun backFromDrilldown() {
+        exitSelectionMode()
         val fromCollections = _filterState.value.openedFromTab == MainTab.COLLECTIONS
         _filterState.update {
             if (fromCollections) {
@@ -384,7 +471,8 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
                     openedFromTab = null,
                     activeTag = MuseVaultConstants.TAG_ALL,
                     searchQuery = "",
-                    colorBarOpen = false
+                    colorBarOpen = false,
+                    searchOpen = false
                 )
             } else {
                 it.copy(
@@ -400,6 +488,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun resetFilters() {
+        exitSelectionMode()
         _filterState.update {
             it.copy(
                 activeTag = MuseVaultConstants.TAG_ALL,
@@ -411,6 +500,101 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
     }
+
+    // ==================== Multi-Select & Batch Operations (UX-1.3-2 / UX-1.3-3) ====================
+
+    fun enterSelectionMode(initialPhotoId: String) {
+        _isSelectionMode.value = true
+        _selectedPhotoIds.value = setOf(initialPhotoId)
+    }
+
+    fun togglePhotoSelection(photoId: String) {
+        _selectedPhotoIds.update { cur ->
+            if (photoId in cur) cur - photoId else cur + photoId
+        }
+    }
+
+    fun toggleSelectAll(visibleIds: List<String>) {
+        if (visibleIds.isEmpty()) return
+        val visibleSet = visibleIds.toSet()
+        _selectedPhotoIds.update { cur ->
+            if (cur.containsAll(visibleSet)) emptySet() else visibleSet
+        }
+    }
+
+    fun selectNonRecommendedDuplicates() {
+        val visibleIds = filteredPhotos.value.map { it.photo.id }.toSet()
+        val targetIds = duplicateAnalysis.value.nonRecommendedDuplicateIds.intersect(visibleIds)
+        if (targetIds.isEmpty()) {
+            showToast("当前没有可勾选的重复副本")
+            return
+        }
+        _isSelectionMode.value = true
+        _selectedPhotoIds.value = targetIds
+        showToast("已选中 ${targetIds.size} 张重复副本，请确认后移出")
+    }
+
+    fun exitSelectionMode() {
+        _isSelectionMode.value = false
+        _selectedPhotoIds.value = emptySet()
+    }
+
+    fun batchAddToCollection(photoIds: List<String>, collectionName: String) {
+        val trimmed = collectionName.trim()
+        if (photoIds.isEmpty()) return
+        if (trimmed == MuseVaultConstants.COLLECTION_FAVORITES) {
+            showToast("「${MuseVaultConstants.COLLECTION_FAVORITES}」为系统保留图集名", dotHex = "#E06666")
+            return
+        }
+        if (trimmed.length > 20) {
+            showToast("图集名称不能超过 20 字", dotHex = "#E06666")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (trimmed.isNotEmpty()) {
+                dao.insertCollection(CollectionEntity(name = trimmed))
+            }
+            dao.updatePhotosCollection(photoIds, trimmed)
+            withContext(Dispatchers.Main) {
+                exitSelectionMode()
+                val label = trimmed.ifEmpty { MuseVaultConstants.COLLECTION_UNASSIGNED_LABEL }
+                showToast("已将 ${photoIds.size} 张照片归入「$label」")
+            }
+        }
+    }
+
+    fun batchAddTag(photoIds: List<String>, rawTag: String) {
+        val trimmed = rawTag.trim().take(16)
+        if (photoIds.isEmpty() || trimmed.isBlank()) return
+        val normalized = if (trimmed.startsWith("#")) trimmed else "#$trimmed"
+        viewModelScope.launch(Dispatchers.IO) {
+            val entities = photoIds.distinct().map { PhotoTagEntity(photoId = it, tag = normalized) }
+            dao.insertTags(entities)
+            withContext(Dispatchers.Main) {
+                exitSelectionMode()
+                showToast("已为 ${photoIds.size} 张照片添加标签 $normalized")
+            }
+        }
+    }
+
+    fun batchDeletePhotos(photoIds: List<String>) {
+        if (photoIds.isEmpty()) return
+        val idSet = photoIds.toSet()
+        val filesToDelete = allPhotos.value
+            .filter { it.photo.id in idSet }
+            .map { it.photo.filePath }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.deletePhotosByIds(photoIds)
+            filesToDelete.forEach { ImageStorageHelper.deleteFileQuietly(it) }
+            withContext(Dispatchers.Main) {
+                exitSelectionMode()
+                showToast("已移出 ${photoIds.size} 张照片", dotHex = "#E06666")
+            }
+        }
+    }
+
+    // ==================== Detail & Single Photo Actions ====================
 
     fun openDetail(photoId: String) {
         _detailPhotoId.value = photoId
@@ -682,7 +866,6 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
             val allUsedTags = mutableSetOf<String>()
 
             withContext(Dispatchers.IO) {
-                // Pre-fetch existing fingerprints ONCE in memory for zero-jank duplicate detection
                 val existingFingerprints = runCatching { dao.getAllFingerprints() }.getOrDefault(emptyList())
                 val seenHashes = existingFingerprints
                     .mapNotNull { it.contentHash.takeIf(String::isNotBlank) }

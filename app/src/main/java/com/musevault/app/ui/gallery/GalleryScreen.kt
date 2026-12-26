@@ -68,7 +68,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -91,6 +93,10 @@ fun GalleryScreen(
     availableTags: List<String>,
     filterState: GalleryFilterState,
     isDarkTheme: Boolean,
+    isSelectionMode: Boolean,
+    selectedPhotoIds: Set<String>,
+    recommendedKeepIds: Set<String>,
+    hasNonRecommendedDuplicates: Boolean,
     onToggleTheme: () -> Unit,
     onToggleColorBar: () -> Unit,
     onToggleSearchBar: () -> Unit,
@@ -102,11 +108,17 @@ fun GalleryScreen(
     onResetFilters: () -> Unit,
     onPhotoClick: (String) -> Unit,
     onToggleLiked: (String, Boolean) -> Unit,
+    onEnterSelectionMode: (String) -> Unit,
+    onTogglePhotoSelection: (String) -> Unit,
+    onToggleSelectAll: () -> Unit,
+    onExitSelectionMode: () -> Unit,
+    onSelectNonRecommendedDuplicates: () -> Unit,
     onAddPhotosToCollection: (List<String>, String) -> Unit,
     onEmptyImportClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = MuseVaultTheme.colors
+    val haptic = LocalHapticFeedback.current
     var tagPendingDelete by remember { mutableStateOf<String?>(null) }
     var showAddPhotosSheet by remember { mutableStateOf(false) }
 
@@ -134,152 +146,217 @@ fun GalleryScreen(
         }
     }
 
+    val allVisibleSelected = remember(photos, selectedPhotoIds) {
+        photos.isNotEmpty() && photos.all { it.photo.id in selectedPhotoIds }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
             .statusBarsPadding()
     ) {
-        // 1. Minimalist Top Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        // 1. Top Header (Selection Mode Bar OR Normal Minimalist Header)
+        if (isSelectionMode) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (isDrilldown) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onBackFromDrilldown),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                            contentDescription = "返回",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(2.dp))
-                }
                 Text(
-                    text = headerTitle,
+                    text = "已选 ${selectedPhotoIds.size} 张",
                     color = colors.textPrimary,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.6.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium
                 )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = headerSubtitle,
-                    color = colors.textMuted,
-                    fontSize = 12.sp,
-                    letterSpacing = 0.8.sp
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (activeCustomCollection != null) {
-                    Row(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = if (allVisibleSelected) "取消全选" else "全选",
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onToggleSelectAll)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                    Text(
+                        text = "取消",
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(colors.pillBg)
                             .border(1.dp, colors.border, RoundedCornerShape(999.dp))
-                            .clickable { showAddPhotosSheet = true }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "添加照片",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "添加照片",
-                            color = colors.textPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                            .clickable(onClick = onExitSelectionMode)
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (isDrilldown) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onBackFromDrilldown),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                contentDescription = "返回",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(2.dp))
                     }
-                } else {
-                    HeaderIconButton(active = false, onClick = onToggleTheme) {
-                        Icon(
-                            imageVector = if (isDarkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                            contentDescription = "切换主题",
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Text(
+                        text = headerTitle,
+                        color = colors.textPrimary,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.6.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = headerSubtitle,
+                        color = colors.textMuted,
+                        fontSize = 12.sp,
+                        letterSpacing = 0.8.sp
+                    )
                 }
 
-                val activeColorObj = MuseVaultConstants.COLOR_FAMILIES.find { it.id == filterState.activeColor }
-                HeaderIconButton(
-                    active = filterState.colorBarOpen || activeColorObj != null,
-                    onClick = onToggleColorBar
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.sweepGradient(
-                                    listOf(
-                                        Color(0xFFD4A359),
-                                        Color(0xFF6B8299),
-                                        Color(0xFF3D5A4C),
-                                        Color(0xFFA6443E),
-                                        Color(0xFF8A8A8A),
-                                        Color(0xFFD4A359)
-                                    )
-                                )
+                    when {
+                        filterState.duplicateOnly && hasNonRecommendedDuplicates -> {
+                            Text(
+                                text = "选中其余副本",
+                                color = colors.textPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(colors.pillBg)
+                                    .border(1.dp, colors.borderStrong, RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onSelectNonRecommendedDuplicates)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
                             )
-                            .padding(2.5.dp),
-                        contentAlignment = Alignment.Center
+                        }
+
+                        activeCustomCollection != null -> {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(colors.pillBg)
+                                    .border(1.dp, colors.border, RoundedCornerShape(999.dp))
+                                    .clickable { showAddPhotosSheet = true }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "添加照片",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "添加照片",
+                                    color = colors.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        else -> {
+                            HeaderIconButton(active = false, onClick = onToggleTheme) {
+                                Icon(
+                                    imageVector = if (isDarkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                                    contentDescription = "切换主题",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    HeaderIconButton(
+                        active = filterState.colorBarOpen || activeColorObj != null,
+                        onClick = onToggleColorBar
                     ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .size(18.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (activeColorObj != null) parseHexColor(activeColorObj.hex)
-                                    else colors.background
+                                    Brush.sweepGradient(
+                                        listOf(
+                                            Color(0xFFD4A359),
+                                            Color(0xFF6B8299),
+                                            Color(0xFF3D5A4C),
+                                            Color(0xFFA6443E),
+                                            Color(0xFF8A8A8A),
+                                            Color(0xFFD4A359)
+                                        )
+                                    )
                                 )
+                                .padding(2.5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (activeColorObj != null) parseHexColor(activeColorObj.hex)
+                                        else colors.background
+                                    )
+                            )
+                        }
+                    }
+
+                    HeaderIconButton(
+                        active = filterState.searchOpen || filterState.searchQuery.isNotBlank(),
+                        onClick = onToggleSearchBar
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "搜索",
+                            tint = if (filterState.searchOpen) colors.textPrimary else colors.textSecondary,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
-                }
-
-                HeaderIconButton(
-                    active = filterState.searchOpen || filterState.searchQuery.isNotBlank(),
-                    onClick = onToggleSearchBar
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "搜索",
-                        tint = if (filterState.searchOpen) colors.textPrimary else colors.textSecondary,
-                        modifier = Modifier.size(19.dp)
-                    )
                 }
             }
         }
 
-        // 2. Expandable Search Bar (BUG-1.1-5: concise placeholder for narrow screens)
+        // 2. Expandable Search Bar (preserved across Detail open/close; no extra collapse X)
         AnimatedVisibility(
-            visible = filterState.searchOpen,
+            visible = filterState.searchOpen && !isSelectionMode,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut()
         ) {
@@ -333,13 +410,12 @@ fun GalleryScreen(
             }
         }
 
-        // 3. Dynamic Color Filter Bar
+        // 3. Dynamic Color Filter Bar (preserved across Detail open/close; no extra collapse X)
         AnimatedVisibility(
-            visible = filterState.colorBarOpen,
+            visible = filterState.colorBarOpen && !isSelectionMode,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut()
         ) {
-            val activeColorObj = MuseVaultConstants.COLOR_FAMILIES.find { it.id == filterState.activeColor }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -406,7 +482,7 @@ fun GalleryScreen(
         }
 
         // 4. Horizontal Scrollable Tag Pills
-        if (availableTags.size > 1 || filterState.activeTag != MuseVaultConstants.TAG_ALL) {
+        if (!isSelectionMode && (availableTags.size > 1 || filterState.activeTag != MuseVaultConstants.TAG_ALL)) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -452,7 +528,7 @@ fun GalleryScreen(
         val hasExtraFilter = filterState.activeTag != MuseVaultConstants.TAG_ALL ||
             filterState.activeColor != null ||
             filterState.searchQuery.isNotBlank()
-        if (hasExtraFilter) {
+        if (!isSelectionMode && hasExtraFilter) {
             val parts = buildList {
                 if (filterState.activeTag != MuseVaultConstants.TAG_ALL) add(filterState.activeTag)
                 filterState.activeColor?.let { cid ->
@@ -564,17 +640,29 @@ fun GalleryScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(photos, key = { it.photo.id }) { item ->
+                    val id = item.photo.id
                     GalleryPhotoCard(
                         item = item,
-                        onClick = { onPhotoClick(item.photo.id) },
-                        onToggleLiked = { onToggleLiked(item.photo.id, item.photo.liked) }
+                        isSelectionMode = isSelectionMode,
+                        isSelected = id in selectedPhotoIds,
+                        showRecommendedKeepBadge = filterState.duplicateOnly && id in recommendedKeepIds,
+                        onClick = {
+                            if (isSelectionMode) onTogglePhotoSelection(id)
+                            else onPhotoClick(id)
+                        },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (isSelectionMode) onTogglePhotoSelection(id)
+                            else onEnterSelectionMode(id)
+                        },
+                        onToggleLiked = { onToggleLiked(id, item.photo.liked) }
                     )
                 }
             }
         }
     }
 
-    // Batch Add Existing Photos to Custom Collection Sheet (BUG-1.1-2)
+    // Batch Add Existing Photos to Custom Collection Sheet
     if (showAddPhotosSheet && activeCustomCollection != null) {
         AddPhotosToCollectionSheet(
             collectionName = activeCustomCollection,
@@ -778,10 +866,15 @@ private fun AddPhotosToCollectionSheet(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryPhotoCard(
     item: PhotoWithTags,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    showRecommendedKeepBadge: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onToggleLiked: () -> Unit
 ) {
     val colors = MuseVaultTheme.colors
@@ -792,7 +885,15 @@ private fun GalleryPhotoCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(4.dp))
             .background(colors.surface)
-            .clickable(onClick = onClick)
+            .then(
+                if (isSelectionMode && isSelected) {
+                    Modifier.border(2.dp, colors.primaryButtonBg, RoundedCornerShape(4.dp))
+                } else Modifier
+            )
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
         AsyncImage(
             model = File(photo.filePath),
@@ -803,23 +904,68 @@ private fun GalleryPhotoCard(
                 .aspectRatio(photo.aspectRatio())
         )
 
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(7.dp)
-                .size(28.dp)
-                .alpha(if (photo.liked) 1f else 0.48f)
-                .clip(CircleShape)
-                .background(if (photo.liked) colors.cardHeartLikedBg else colors.cardHeartBg)
-                .clickable(onClick = onToggleLiked),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = if (photo.liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                contentDescription = if (photo.liked) "取消收藏" else "收藏",
-                tint = if (photo.liked) colors.heartActive else colors.cardHeartIcon,
-                modifier = Modifier.size(14.dp)
+        // Subtle "建议保留" micro-badge only inside duplicateOnly drilldown (UX-1.3-3)
+        if (showRecommendedKeepBadge) {
+            Text(
+                text = "建议保留",
+                color = colors.toastText,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(colors.toastBg)
+                    .border(0.5.dp, colors.toastBorder, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
             )
+        }
+
+        if (isSelectionMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(7.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isSelected) colors.primaryButtonBg else Color.Black.copy(alpha = 0.42f)
+                    )
+                    .border(
+                        1.dp,
+                        if (isSelected) colors.primaryButtonBg else Color.White.copy(alpha = 0.72f),
+                        CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "已选中",
+                        tint = colors.primaryButtonText,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(7.dp)
+                    .size(28.dp)
+                    .alpha(if (photo.liked) 1f else 0.48f)
+                    .clip(CircleShape)
+                    .background(if (photo.liked) colors.cardHeartLikedBg else colors.cardHeartBg)
+                    .clickable(onClick = onToggleLiked),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (photo.liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                    contentDescription = if (photo.liked) "取消收藏" else "收藏",
+                    tint = if (photo.liked) colors.heartActive else colors.cardHeartIcon,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
         }
     }
 }

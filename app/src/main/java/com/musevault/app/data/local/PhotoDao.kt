@@ -104,6 +104,9 @@ interface PhotoDao {
     @Query("DELETE FROM photos WHERE id = :photoId")
     suspend fun deletePhotoById(photoId: String)
 
+    @Query("DELETE FROM photos WHERE id IN (:photoIds)")
+    suspend fun deletePhotosByIds(photoIds: List<String>)
+
     // ==================== Custom Collections ====================
 
     @Query("SELECT * FROM collections ORDER BY createdAt ASC")
