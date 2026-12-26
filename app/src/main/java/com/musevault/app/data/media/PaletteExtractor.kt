@@ -9,7 +9,10 @@ import androidx.palette.graphics.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 data class PaletteResult(
     val hexes: List<String>,
@@ -166,46 +169,105 @@ object PaletteExtractor {
 
     private val NEUTRAL_BUCKETS = setOf("white", "gray", "black")
 
+    internal data class ColorSample(
+        val hue: Float,
+        val sat: Float,
+        val value: Float,
+        val population: Int
+    )
+
+    private data class ColorAnchor(
+        val id: String,
+        val hue: Float,
+        val sat: Float,
+        val value: Float,
+        val isNeutral: Boolean = false
+    )
+
     /**
-     * 基于 Palette.swatches 的像素占比（population）加权聚合与显著色块保护（12 色客观检索）：
-     * 1. 中性色（white/gray/black）要求中性色总占比 >= 78%、有彩色总占比 < 22%，且不存在 >= 4% 像素占比的
-     *    高饱和显著色块（S >= 0.42, V >= 0.25），避免灰白背景上的明黄路障/红苹果被误归入中性色；
-     *    满足时按白/灰/黑各自占比选出主导中性色。
-     * 2. 有彩色（red/orange/yellow/green/cyan/blue/purple/pink/brown）按 population × (0.35 + 1.45 × S × V)
-     *    加权竞争，返回得分最高者（无 "other" 兜底）。
+     * 12 色标准参考锚点（HSV），用于在多色块聚合时结合像素占比计算锚点贴合度权重。
+     */
+    private val COLOR_ANCHORS: Map<String, ColorAnchor> = mapOf(
+        "red" to ColorAnchor("red", 2f, 0.72f, 0.76f),
+        "orange" to ColorAnchor("orange", 27f, 0.74f, 0.85f),
+        "yellow" to ColorAnchor("yellow", 50f, 0.68f, 0.86f),
+        "green" to ColorAnchor("green", 136f, 0.48f, 0.56f),
+        "cyan" to ColorAnchor("cyan", 180f, 0.54f, 0.62f),
+        "blue" to ColorAnchor("blue", 218f, 0.60f, 0.70f),
+        "purple" to ColorAnchor("purple", 276f, 0.48f, 0.64f),
+        "pink" to ColorAnchor("pink", 334f, 0.38f, 0.84f),
+        "brown" to ColorAnchor("brown", 26f, 0.55f, 0.44f),
+        "white" to ColorAnchor("white", 0f, 0.02f, 0.96f, isNeutral = true),
+        "gray" to ColorAnchor("gray", 0f, 0.02f, 0.54f, isNeutral = true),
+        "black" to ColorAnchor("black", 0f, 0.02f, 0.12f, isNeutral = true)
+    )
+
+    /**
+     * 基于 Palette.swatches 的锚点距离 + 互斥聚合（12 色客观检索）：
+     * 1. 每个色块先经互斥规则 classifyHsv 落入唯一桶，再按 population × areaFactor × chromaWeight × anchorAffinity 累计得分；
+     *    小占比角落高饱和色块（share < 3% / < 6%）施加面积衰减，防止抢票。
+     * 2. 中性色门控同时保留高饱和显著色块防污染（vividAccentShare < 4.5%）及暖褐/紫调主导保护
+     *    （warmBrownOrPurpleShare < 14%），避免暖棕/紫调摄影或拼贴被洗成 gray。
      */
     internal fun classifySwatches(swatches: List<Palette.Swatch>): String {
-        val totalPopulation = swatches.sumOf { it.population.toLong() }
+        if (swatches.isEmpty()) return "gray"
+        val hsv = FloatArray(3)
+        val samples = swatches.map { swatch ->
+            Color.colorToHSV(swatch.rgb, hsv)
+            ColorSample(
+                hue = hsv[0],
+                sat = hsv[1],
+                value = hsv[2],
+                population = swatch.population
+            )
+        }
+        return classifyWeightedSamples(samples)
+    }
+
+    internal fun classifyWeightedSamples(samples: List<ColorSample>): String {
+        val totalPopulation = samples.sumOf { it.population.toLong() }
         if (totalPopulation <= 0L) return "gray"
 
-        val hsv = FloatArray(3)
         var neutralShare = 0.0
         var vividAccentShare = 0.0
+        var warmBrownOrPurpleShare = 0.0
         val neutralScores = mutableMapOf<String, Double>()
         val chromaticScores = mutableMapOf<String, Double>()
 
-        for (swatch in swatches) {
-            val share = swatch.population.toDouble() / totalPopulation.toDouble()
-            Color.colorToHSV(swatch.rgb, hsv)
-            val hue = hsv[0]
-            val sat = hsv[1]
-            val value = hsv[2]
+        for (sample in samples) {
+            if (sample.population <= 0) continue
+            val share = sample.population.toDouble() / totalPopulation.toDouble()
+            val bucket = classifyHsv(sample.hue, sample.sat, sample.value)
+            val affinity = anchorAffinity(bucket, sample.hue, sample.sat, sample.value)
 
-            val bucket = classifyHsv(hue, sat, value)
             if (bucket in NEUTRAL_BUCKETS) {
                 neutralShare += share
-                neutralScores[bucket] = (neutralScores[bucket] ?: 0.0) + share
+                neutralScores[bucket] = (neutralScores[bucket] ?: 0.0) + share * affinity
             } else {
-                if (sat >= 0.42f && value >= 0.25f) {
+                // 仅面积 >= 2.5% 的高饱和色块计入显著色块，过滤角落极小噪点
+                if (share >= 0.025 && sample.sat >= 0.42f && sample.value >= 0.25f) {
                     vividAccentShare += share
                 }
-                val chromaSalience = 0.35 + 1.45 * sat.toDouble() * value.toDouble()
-                chromaticScores[bucket] = (chromaticScores[bucket] ?: 0.0) + share * chromaSalience
+                if ((bucket == "brown" || bucket == "purple") && sample.sat >= 0.16f && sample.value >= 0.14f) {
+                    warmBrownOrPurpleShare += share
+                }
+                val areaFactor = when {
+                    share < 0.03 -> 0.55
+                    share < 0.06 -> 0.80
+                    else -> 1.0
+                }
+                val chromaWeight = 0.55 + 0.75 * sqrt((sample.sat * sample.value).toDouble().coerceAtLeast(0.0))
+                val score = share * areaFactor * chromaWeight * affinity
+                chromaticScores[bucket] = (chromaticScores[bucket] ?: 0.0) + score
             }
         }
 
         val chromaticShare = 1.0 - neutralShare
-        if (neutralShare >= 0.78 && vividAccentShare < 0.04 && chromaticShare < 0.22) {
+        if (neutralShare >= 0.78 &&
+            vividAccentShare < 0.045 &&
+            warmBrownOrPurpleShare < 0.14 &&
+            chromaticShare < 0.22
+        ) {
             return neutralScores.maxByOrNull { it.value }?.key ?: "gray"
         }
 
@@ -214,22 +276,44 @@ object PaletteExtractor {
             ?: "gray"
     }
 
+    private fun anchorAffinity(bucket: String, hue: Float, sat: Float, value: Float): Double {
+        val anchor = COLOR_ANCHORS[bucket] ?: return 1.0
+        val dist = if (anchor.isNeutral) {
+            val dv = (value - anchor.value).toDouble() / 0.35
+            val ds = (sat - anchor.sat).toDouble() / 0.15
+            sqrt(dv * dv + ds * ds)
+        } else {
+            val dh = circularHueDistance(hue, anchor.hue).toDouble() / 45.0
+            val ds = (sat - anchor.sat).toDouble() / 0.60
+            val dv = (value - anchor.value).toDouble() / 0.55
+            sqrt(dh * dh + 0.6 * ds * ds + 0.6 * dv * dv)
+        }
+        return 1.0 / (1.0 + 0.45 * dist)
+    }
+
+    private fun circularHueDistance(a: Float, b: Float): Float {
+        val diff = abs(((a % 360f) + 360f) % 360f - ((b % 360f) + 360f) % 360f)
+        return min(diff, 360f - diff)
+    }
+
     /**
-     * 12 色客观 HSV 无重叠分桶规则（覆盖全 [0,360) × [0,1] × [0,1]，无 "other" 兜底）：
-     * - 中性色（3）：
-     *   - black（黑）：V < 0.16，或 (S < 0.14 && V < 0.28)
-     *   - white（白）：(S < 0.14 && V >= 0.80)，或 (S < 0.18 && V >= 0.92)
-     *   - gray（灰）：S < 0.14 && V in [0.28, 0.80)
-     * - 有彩色（9，S >= 0.14 && V >= 0.16）：
-     *   - brown（棕）：H in [12, 50) && V < 0.58（橙/黄色相低明度区间）
-     *   - pink（粉）：(H < 15 || H >= 305) && V >= 0.68 && S <= 0.58，或 H in [315, 345) && V >= 0.58 && S <= 0.68
-     *   - red（红）：H < 15 || H >= 330
-     *   - orange（橙）：H in [15, 42)
-     *   - yellow（黄）：H in [42, 70)
-     *   - green（绿）：H in [70, 162)
-     *   - cyan（青）：H in [162, 200)
-     *   - blue（蓝）：H in [200, 258)
-     *   - purple（紫）：H in [258, 330)
+     * 12 色客观 HSV 互斥无重叠分桶规则（覆盖全 [0,360) × [0,1] × [0,1]，无盲区、无 "other" 兜底）：
+     * 1. 纯暗黑/暗浊保护：V < 0.10，或 (V < 0.16 && S < 0.30) -> black（保护深棕/深绿/深青/深蓝夜景不被吞黑）
+     * 2. 中性色严格门控：
+     *    - white（白）：(S < 0.08 && V >= 0.85)，或 (S < 0.11 && V >= 0.95)（防止奶油/象牙白高光被洗白）
+     *    - black（黑）：S < 0.12 && V < 0.24
+     *    - gray（灰）：S < 0.12 && V >= 0.24（排除上方 white）
+     * 3. 棕（brown，优先于 orange/yellow）：H in [12, 48) 且 (V < 0.58 || (V < 0.68 && S < 0.55))
+     * 4. 粉 / 紫 / 红互斥拆分：
+     *    - pink（粉）：H in [318, 346) && V >= 0.48，或 (H >= 346 || H < 12) && V >= 0.72 && S <= 0.45（防误吃正红）
+     *    - purple（紫）：H in [258, 318)，或 H in [318, 334) && V < 0.48
+     *    - red（红）：(H >= 346 || H < 12) 其余部分，或 H in [334, 346) && V < 0.48
+     * 5. 其余色相环严格连续互斥：
+     *    - orange（橙）：H in [12, 42)
+     *    - yellow（黄）：H in [42, 70)
+     *    - green（绿）：H in [70, 162)
+     *    - cyan（青）：H in [162, 200)
+     *    - blue（蓝）：H in [200, 258)
      */
     fun classifyColorFamily(colorInt: Int): String {
         val hsv = FloatArray(3)
@@ -239,25 +323,34 @@ object PaletteExtractor {
 
     internal fun classifyHsv(hue: Float, sat: Float, value: Float): String {
         val h = ((hue % 360f) + 360f) % 360f
-        if (value < 0.16f) return "black"
-        if (sat < 0.14f) {
-            return when {
-                value < 0.28f -> "black"
-                value >= 0.80f -> "white"
-                else -> "gray"
-            }
-        }
-        if (value >= 0.92f && sat < 0.18f) return "white"
 
-        if (h >= 12f && h < 50f && value < 0.58f) return "brown"
-        if (((h < 15f || h >= 305f) && value >= 0.68f && sat <= 0.58f) ||
-            (h >= 315f && h < 345f && value >= 0.58f && sat <= 0.68f)
+        // 1. Pure dark / dark-muddy gate (preserves deep brown/green/cyan/blue with S >= 0.30 & V >= 0.10)
+        if (value < 0.10f) return "black"
+        if (value < 0.16f && sat < 0.30f) return "black"
+
+        // 2. Strict neutral gate (tight white saturation cap avoids washing cream/ivory highlights)
+        if (sat < 0.08f && value >= 0.85f) return "white"
+        if (sat < 0.11f && value >= 0.95f) return "white"
+        if (sat < 0.12f) {
+            return if (value < 0.24f) "black" else "gray"
+        }
+
+        // 3. Brown (prioritized over orange/yellow; covers deep espresso & caramel brown)
+        if (h >= 12f && h < 48f && (value < 0.58f || (value < 0.68f && sat < 0.55f))) {
+            return "brown"
+        }
+
+        // 4. Pink / Purple / Red mutually exclusive split
+        if ((h >= 318f && h < 346f && value >= 0.48f) ||
+            ((h >= 346f || h < 12f) && value >= 0.72f && sat <= 0.45f)
         ) {
             return "pink"
         }
+        if (h >= 318f && h < 334f && value < 0.48f) return "purple"
+        if (h >= 334f || h < 12f) return "red"
 
+        // 5. Remaining contiguous hue wheel
         return when {
-            h < 15f || h >= 330f -> "red"
             h < 42f -> "orange"
             h < 70f -> "yellow"
             h < 162f -> "green"
