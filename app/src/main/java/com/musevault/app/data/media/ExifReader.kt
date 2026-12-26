@@ -1,7 +1,5 @@
 package com.musevault.app.data.media
 
-import android.content.Context
-import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,15 +14,6 @@ data class ExifMetadata(
 object ExifReader {
 
     const val NO_EXIF_LABEL = "无 EXIF 参数"
-
-    suspend fun readFromUri(context: Context, uri: Uri): ExifMetadata =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    parseExif(ExifInterface(input))
-                }
-            }.getOrNull() ?: ExifMetadata(NO_EXIF_LABEL, "LOCAL")
-        }
 
     suspend fun readFromFile(filePath: String): ExifMetadata =
         withContext(Dispatchers.IO) {

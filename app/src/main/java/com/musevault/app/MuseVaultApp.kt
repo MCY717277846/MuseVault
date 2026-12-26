@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.musevault.app.ui.collections.CollectionsScreen
 import com.musevault.app.ui.components.BatchActionBar
+import com.musevault.app.ui.components.BatchDestructiveMode
 import com.musevault.app.ui.components.FloatingBottomNav
 import com.musevault.app.ui.components.MainTab
 import com.musevault.app.ui.components.ToastOverlay
@@ -150,6 +151,20 @@ fun MuseVaultApp(
         val hasVisibleNonRecommended = remember(filteredPhotos, duplicateAnalysis) {
             filteredPhotos.any { it.photo.id in duplicateAnalysis.nonRecommendedDuplicateIds }
         }
+        val visiblePhotoIdSet = remember(filteredPhotos) {
+            filteredPhotos.map { it.photo.id }.toSet()
+        }
+        val effectiveSelectedIds = remember(selectedPhotoIds, visiblePhotoIdSet) {
+            selectedPhotoIds.intersect(visiblePhotoIdSet)
+        }
+        val batchDestructiveMode = when {
+            filterState.activeCollection == MuseVaultConstants.COLLECTION_FAVORITES ->
+                BatchDestructiveMode.UNFAVORITE
+            filterState.activeCollection != null ->
+                BatchDestructiveMode.REMOVE_FROM_COLLECTION
+            else ->
+                BatchDestructiveMode.DELETE_PERMANENT
+        }
 
         Box(modifier = Modifier.fillMaxSize()) {
             when (activeTab) {
@@ -161,7 +176,7 @@ fun MuseVaultApp(
                         filterState = filterState,
                         isDarkTheme = isDarkTheme,
                         isSelectionMode = isSelectionMode,
-                        selectedPhotoIds = selectedPhotoIds,
+                        selectedPhotoIds = effectiveSelectedIds,
                         recommendedKeepIds = duplicateAnalysis.recommendedKeepIds,
                         hasNonRecommendedDuplicates = hasVisibleNonRecommended,
                         onToggleTheme = viewModel::toggleTheme,
@@ -213,7 +228,8 @@ fun MuseVaultApp(
             if (detailPhotoId == null) {
                 if (isSelectionMode) {
                     BatchActionBar(
-                        selectedCount = selectedPhotoIds.size,
+                        selectedCount = effectiveSelectedIds.size,
+                        destructiveMode = batchDestructiveMode,
                         onAssignCollection = { showBatchCollectionDialog = true },
                         onAddTag = { showBatchTagDialog = true },
                         onDelete = { showBatchDeleteDialog = true },
@@ -285,10 +301,11 @@ fun MuseVaultApp(
             )
         }
 
-        // Batch Assign Collection Dialog (UX-1.3-2)
-        if (showBatchCollectionDialog && selectedPhotoIds.isNotEmpty()) {
+        // Batch Assign Collection Dialog (UX-1.3-2 / RISK-02)
+        if (showBatchCollectionDialog && effectiveSelectedIds.isNotEmpty()) {
             var newColInput by remember { mutableStateOf("") }
-            val ids = selectedPhotoIds.toList()
+            var validationError by remember { mutableStateOf<String?>(null) }
+            val ids = effectiveSelectedIds.toList()
             AlertDialog(
                 onDismissRequest = { showBatchCollectionDialog = false },
                 containerColor = colors.surface,
@@ -337,7 +354,11 @@ fun MuseVaultApp(
                                     .weight(1f)
                                     .clip(RoundedCornerShape(7.dp))
                                     .background(colors.background)
-                                    .border(1.dp, colors.border, RoundedCornerShape(7.dp))
+                                    .border(
+                                        1.dp,
+                                        if (validationError != null) colors.danger else colors.border,
+                                        RoundedCornerShape(7.dp)
+                                    )
                                     .padding(horizontal = 10.dp, vertical = 8.dp)
                             ) {
                                 if (newColInput.isEmpty()) {
@@ -345,7 +366,12 @@ fun MuseVaultApp(
                                 }
                                 BasicTextField(
                                     value = newColInput,
-                                    onValueChange = { if (it.length <= 20) newColInput = it },
+                                    onValueChange = {
+                                        if (it.length <= 40) {
+                                            newColInput = it
+                                            validationError = null
+                                        }
+                                    },
                                     singleLine = true,
                                     textStyle = TextStyle(color = colors.textPrimary, fontSize = 12.sp),
                                     cursorBrush = SolidColor(colors.textPrimary),
@@ -358,7 +384,17 @@ fun MuseVaultApp(
                                     .background(colors.primaryButtonBg)
                                     .clickable {
                                         val clean = newColInput.trim()
-                                        if (clean.isNotEmpty()) {
+                                        val err = when {
+                                            clean.isEmpty() -> "请输入图集名称"
+                                            clean == MuseVaultConstants.COLLECTION_FAVORITES ->
+                                                "「${MuseVaultConstants.COLLECTION_FAVORITES}」为系统保留图集名"
+                                            clean.length > 20 ->
+                                                "图集名称不能超过 20 字（当前 ${clean.length} 字）"
+                                            else -> null
+                                        }
+                                        if (err != null) {
+                                            validationError = err
+                                        } else {
                                             viewModel.batchAddToCollection(ids, clean)
                                             showBatchCollectionDialog = false
                                         }
@@ -367,6 +403,14 @@ fun MuseVaultApp(
                             ) {
                                 Text("归入", color = colors.primaryButtonText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
+                        }
+                        if (validationError != null) {
+                            Text(
+                                text = validationError!!,
+                                color = colors.danger,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp
+                            )
                         }
                     }
                 },
@@ -379,9 +423,9 @@ fun MuseVaultApp(
         }
 
         // Batch Add Tag Dialog (UX-1.3-2)
-        if (showBatchTagDialog && selectedPhotoIds.isNotEmpty()) {
+        if (showBatchTagDialog && effectiveSelectedIds.isNotEmpty()) {
             var tagInput by remember { mutableStateOf("") }
-            val ids = selectedPhotoIds.toList()
+            val ids = effectiveSelectedIds.toList()
             val existingChoices = availableTags.filter { it != MuseVaultConstants.TAG_ALL }
             AlertDialog(
                 onDismissRequest = { showBatchTagDialog = false },
@@ -455,27 +499,65 @@ fun MuseVaultApp(
             )
         }
 
-        // Batch Delete Confirmation Dialog (UX-1.3-2 / UX-1.3-3)
-        if (showBatchDeleteDialog && selectedPhotoIds.isNotEmpty()) {
-            val ids = selectedPhotoIds.toList()
-            val confirmText = if (filterState.duplicateOnly) {
-                "将移出 ${ids.size} 张重复副本（未选中的建议保留项将保持完好），本地原图文件也会一并清理。"
+        // Batch Context-Aware Destructive / Remove Confirmation Dialog (RISK-01 / UX-1.3-3)
+        if (showBatchDeleteDialog && effectiveSelectedIds.isNotEmpty()) {
+            val ids = effectiveSelectedIds.toList()
+            val dialogTitle: String
+            val confirmText: String
+            val confirmButtonLabel: String
+            val confirmButtonColor = if (batchDestructiveMode == BatchDestructiveMode.DELETE_PERMANENT) {
+                colors.danger
             } else {
-                "将移出已选的 ${ids.size} 张照片，本地私有原图与标签关联也会一并清理。"
+                colors.textPrimary
             }
+
+            when (batchDestructiveMode) {
+                BatchDestructiveMode.REMOVE_FROM_COLLECTION -> {
+                    dialogTitle = "确认移出图集（${ids.size} 张）"
+                    confirmText = "仅将已选 ${ids.size} 张照片从「${filterState.activeCollection.orEmpty()}」移出，保留原图与画廊记录。"
+                    confirmButtonLabel = "移出图集"
+                }
+                BatchDestructiveMode.UNFAVORITE -> {
+                    dialogTitle = "确认取消收藏（${ids.size} 张）"
+                    confirmText = "仅取消已选 ${ids.size} 张照片的收藏状态，不删除原图与记录。"
+                    confirmButtonLabel = "取消收藏"
+                }
+                BatchDestructiveMode.DELETE_PERMANENT -> {
+                    dialogTitle = "确认永久移出 ${ids.size} 张照片"
+                    val includesRecommendedKeep = filterState.duplicateOnly &&
+                        ids.any { it in duplicateAnalysis.recommendedKeepIds }
+                    confirmText = when {
+                        includesRecommendedKeep ->
+                            "已选中包含「建议保留」项，确认后将永久删除 ${ids.size} 张照片的记录与本地原图，此操作不可撤销。"
+                        filterState.duplicateOnly ->
+                            "将永久删除 ${ids.size} 张重复副本的记录与本地原图（未选中的建议保留项将保持完好）。"
+                        else ->
+                            "将永久删除已选 ${ids.size} 张照片的记录与本地原图，此操作不可撤销。"
+                    }
+                    confirmButtonLabel = "确认移出"
+                }
+            }
+
             AlertDialog(
                 onDismissRequest = { showBatchDeleteDialog = false },
                 containerColor = colors.surface,
                 titleContentColor = colors.textPrimary,
                 textContentColor = colors.textSecondary,
-                title = { Text("确认移出 ${ids.size} 张照片", fontSize = 16.sp, fontWeight = FontWeight.Medium) },
+                title = { Text(dialogTitle, fontSize = 16.sp, fontWeight = FontWeight.Medium) },
                 text = { Text(confirmText, fontSize = 13.sp, lineHeight = 20.sp) },
                 confirmButton = {
                     TextButton(onClick = {
-                        viewModel.batchDeletePhotos(ids)
+                        when (batchDestructiveMode) {
+                            BatchDestructiveMode.REMOVE_FROM_COLLECTION ->
+                                viewModel.batchRemoveFromCollection(ids)
+                            BatchDestructiveMode.UNFAVORITE ->
+                                viewModel.batchSetLiked(ids, liked = false)
+                            BatchDestructiveMode.DELETE_PERMANENT ->
+                                viewModel.batchDeletePhotos(ids)
+                        }
                         showBatchDeleteDialog = false
                     }) {
-                        Text("确认移出", color = colors.danger, fontWeight = FontWeight.Medium)
+                        Text(confirmButtonLabel, color = confirmButtonColor, fontWeight = FontWeight.Medium)
                     }
                 },
                 dismissButton = {

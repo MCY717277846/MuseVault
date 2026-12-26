@@ -57,14 +57,6 @@ interface PhotoDao {
     suspend fun insertTag(tag: PhotoTagEntity)
 
     @Transaction
-    suspend fun insertPhotoWithTags(photo: PhotoEntity, tags: List<String>) {
-        insertPhoto(photo)
-        if (tags.isNotEmpty()) {
-            insertTags(tags.distinct().map { PhotoTagEntity(photo.id, it) })
-        }
-    }
-
-    @Transaction
     suspend fun insertBatchPhotosWithTags(
         collections: List<String>,
         items: List<Pair<PhotoEntity, List<String>>>
@@ -126,6 +118,12 @@ interface PhotoDao {
 
     @Query("UPDATE photos SET collection = :collection WHERE id IN (:photoIds)")
     suspend fun updatePhotosCollection(photoIds: List<String>, collection: String)
+
+    @Query("UPDATE photos SET collection = '' WHERE id IN (:photoIds)")
+    suspend fun clearPhotosCollection(photoIds: List<String>)
+
+    @Query("UPDATE photos SET liked = :liked WHERE id IN (:photoIds)")
+    suspend fun updatePhotosLiked(photoIds: List<String>, liked: Boolean)
 
     @Transaction
     suspend fun renameCollection(oldName: String, newName: String): Boolean {

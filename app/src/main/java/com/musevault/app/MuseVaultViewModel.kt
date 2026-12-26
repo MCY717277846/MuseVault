@@ -365,21 +365,27 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /**
-     * UX-1.3-4 & UX-1.3-6：
-     * - 离开画廊切 Tab 时：仅当无生效条件（activeColor == null && searchQuery.isBlank()）才折叠色环/搜索栏；
-     * - 同步清理一次性钻取标记 openedFromTab 与 duplicateOnly，避免切 Tab 形成循环残留感。
+     * UX-1.3-4, UX-1.3-6 & EDGE-04：
+     * - 离开画廊切 Tab 时：清理一次性钻取态（activeCollection / duplicateOnly / openedFromTab，以及来自策展的色系钻取）；
+     * - 仅当保留的主画廊无生效条件（activeColor == null && searchQuery.isBlank()）时自动折叠色环/搜索栏，
+     *   避免“从策展钻取图集 -> 切回策展 -> 再切画廊”残留旧图集或失去返回路径。
      */
     fun selectTab(tab: MainTab) {
         if (tab == _activeTab.value) return
         exitSelectionMode()
         if (_activeTab.value == MainTab.GALLERY && tab != MainTab.GALLERY) {
             _filterState.update { cur ->
-                val hasActiveCriteria = cur.activeColor != null || cur.searchQuery.isNotBlank()
+                val wasColorFromCollections = cur.openedFromTab == MainTab.COLLECTIONS &&
+                    cur.activeCollection == null && !cur.duplicateOnly
+                val nextActiveColor = if (wasColorFromCollections) null else cur.activeColor
+                val hasActiveCriteria = nextActiveColor != null || cur.searchQuery.isNotBlank()
                 cur.copy(
-                    colorBarOpen = if (hasActiveCriteria) cur.colorBarOpen else false,
-                    searchOpen = if (hasActiveCriteria) cur.searchOpen else false,
+                    activeCollection = null,
+                    activeColor = nextActiveColor,
+                    duplicateOnly = false,
                     openedFromTab = null,
-                    duplicateOnly = false
+                    colorBarOpen = if (hasActiveCriteria) cur.colorBarOpen else false,
+                    searchOpen = if (hasActiveCriteria) cur.searchOpen else false
                 )
             }
         }
@@ -539,57 +545,137 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
         _selectedPhotoIds.value = emptySet()
     }
 
-    fun batchAddToCollection(photoIds: List<String>, collectionName: String) {
-        val trimmed = collectionName.trim()
-        if (photoIds.isEmpty()) return
+    private fun validateCollectionName(rawName: String, allowEmpty: Boolean = false): String? {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty()) {
+            if (allowEmpty) return ""
+            showToast("图集名称不能为空", dotHex = "#E06666")
+            return null
+        }
         if (trimmed == MuseVaultConstants.COLLECTION_FAVORITES) {
             showToast("「${MuseVaultConstants.COLLECTION_FAVORITES}」为系统保留图集名", dotHex = "#E06666")
-            return
+            return null
         }
         if (trimmed.length > 20) {
             showToast("图集名称不能超过 20 字", dotHex = "#E06666")
-            return
+            return null
         }
+        return trimmed
+    }
+
+    /**
+     * EDGE-01：多选集合交集保护，确保批量操作仅作用于当前可见列表中的合法项。
+     */
+    private fun resolveVisibleTargetIds(photoIds: List<String>): List<String> {
+        val visibleIds = filteredPhotos.value.map { it.photo.id }.toSet()
+        val validIds = photoIds.distinct().filter { it in visibleIds }
+        if (validIds.isEmpty()) {
+            exitSelectionMode()
+            showToast("所选照片已不在当前列表中")
+        }
+        return validIds
+    }
+
+    private fun assignPhotosToCollectionInternal(
+        rawPhotoIds: List<String>,
+        rawCollectionName: String,
+        allowEmpty: Boolean,
+        restrictToVisible: Boolean,
+        exitSelectionAfter: Boolean,
+        actionVerb: String
+    ) {
+        val trimmed = validateCollectionName(rawCollectionName, allowEmpty = allowEmpty) ?: return
+        val validIds = if (restrictToVisible) {
+            resolveVisibleTargetIds(rawPhotoIds)
+        } else {
+            val allIds = allPhotos.value.map { it.photo.id }.toSet()
+            rawPhotoIds.distinct().filter { it in allIds }
+        }
+        if (validIds.isEmpty()) return
+
         viewModelScope.launch(Dispatchers.IO) {
             if (trimmed.isNotEmpty()) {
                 dao.insertCollection(CollectionEntity(name = trimmed))
             }
-            dao.updatePhotosCollection(photoIds, trimmed)
+            dao.updatePhotosCollection(validIds, trimmed)
+            withContext(Dispatchers.Main) {
+                if (exitSelectionAfter) {
+                    exitSelectionMode()
+                }
+                val label = trimmed.ifEmpty { MuseVaultConstants.COLLECTION_UNASSIGNED_LABEL }
+                showToast("已将 ${validIds.size} 张照片${actionVerb}「$label」")
+            }
+        }
+    }
+
+    fun batchAddToCollection(photoIds: List<String>, collectionName: String) {
+        assignPhotosToCollectionInternal(
+            rawPhotoIds = photoIds,
+            rawCollectionName = collectionName,
+            allowEmpty = true,
+            restrictToVisible = true,
+            exitSelectionAfter = true,
+            actionVerb = "归入"
+        )
+    }
+
+    fun batchRemoveFromCollection(photoIds: List<String>) {
+        val validIds = resolveVisibleTargetIds(photoIds)
+        if (validIds.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.clearPhotosCollection(validIds)
             withContext(Dispatchers.Main) {
                 exitSelectionMode()
-                val label = trimmed.ifEmpty { MuseVaultConstants.COLLECTION_UNASSIGNED_LABEL }
-                showToast("已将 ${photoIds.size} 张照片归入「$label」")
+                showToast("已将 ${validIds.size} 张照片移出当前图集（原图保留在画廊）")
+            }
+        }
+    }
+
+    fun batchSetLiked(photoIds: List<String>, liked: Boolean = false) {
+        val validIds = resolveVisibleTargetIds(photoIds)
+        if (validIds.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.updatePhotosLiked(validIds, liked)
+            withContext(Dispatchers.Main) {
+                exitSelectionMode()
+                showToast(
+                    text = if (liked) "已收藏 ${validIds.size} 张照片" else "已取消收藏 ${validIds.size} 张照片",
+                    dotHex = if (liked) "#E05252" else "#888888"
+                )
             }
         }
     }
 
     fun batchAddTag(photoIds: List<String>, rawTag: String) {
         val trimmed = rawTag.trim().take(16)
-        if (photoIds.isEmpty() || trimmed.isBlank()) return
+        if (trimmed.isBlank()) return
+        val validIds = resolveVisibleTargetIds(photoIds)
+        if (validIds.isEmpty()) return
         val normalized = if (trimmed.startsWith("#")) trimmed else "#$trimmed"
         viewModelScope.launch(Dispatchers.IO) {
-            val entities = photoIds.distinct().map { PhotoTagEntity(photoId = it, tag = normalized) }
+            val entities = validIds.map { PhotoTagEntity(photoId = it, tag = normalized) }
             dao.insertTags(entities)
             withContext(Dispatchers.Main) {
                 exitSelectionMode()
-                showToast("已为 ${photoIds.size} 张照片添加标签 $normalized")
+                showToast("已为 ${validIds.size} 张照片添加标签 $normalized")
             }
         }
     }
 
     fun batchDeletePhotos(photoIds: List<String>) {
-        if (photoIds.isEmpty()) return
-        val idSet = photoIds.toSet()
+        val validIds = resolveVisibleTargetIds(photoIds)
+        if (validIds.isEmpty()) return
+        val idSet = validIds.toSet()
         val filesToDelete = allPhotos.value
             .filter { it.photo.id in idSet }
             .map { it.photo.filePath }
 
         viewModelScope.launch(Dispatchers.IO) {
-            dao.deletePhotosByIds(photoIds)
+            dao.deletePhotosByIds(validIds)
             filesToDelete.forEach { ImageStorageHelper.deleteFileQuietly(it) }
             withContext(Dispatchers.Main) {
                 exitSelectionMode()
-                showToast("已移出 ${photoIds.size} 张照片", dotHex = "#E06666")
+                showToast("已永久移出 ${validIds.size} 张照片", dotHex = "#E06666")
             }
         }
     }
@@ -664,15 +750,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateCollection(photoId: String, collectionName: String) {
-        val trimmed = collectionName.trim()
-        if (trimmed == MuseVaultConstants.COLLECTION_FAVORITES) {
-            showToast("「${MuseVaultConstants.COLLECTION_FAVORITES}」为系统保留图集名", dotHex = "#E06666")
-            return
-        }
-        if (trimmed.length > 20) {
-            showToast("图集名称不能超过 20 字", dotHex = "#E06666")
-            return
-        }
+        val trimmed = validateCollectionName(collectionName, allowEmpty = true) ?: return
         viewModelScope.launch {
             if (trimmed.isNotEmpty()) {
                 dao.insertCollection(CollectionEntity(name = trimmed))
@@ -684,15 +762,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun createCollection(rawName: String) {
-        val trimmed = rawName.trim()
-        if (trimmed.isBlank() || trimmed == MuseVaultConstants.COLLECTION_FAVORITES) {
-            showToast("图集名称无效或为系统保留名", dotHex = "#E06666")
-            return
-        }
-        if (trimmed.length > 20) {
-            showToast("图集名称不能超过 20 字", dotHex = "#E06666")
-            return
-        }
+        val trimmed = validateCollectionName(rawName, allowEmpty = false) ?: return
         viewModelScope.launch {
             val rowId = dao.insertCollection(CollectionEntity(name = trimmed))
             if (rowId == -1L) {
@@ -704,27 +774,18 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun addPhotosToCollection(photoIds: List<String>, collectionName: String) {
-        val trimmed = collectionName.trim()
-        if (photoIds.isEmpty() || trimmed.isBlank() || trimmed == MuseVaultConstants.COLLECTION_FAVORITES) {
-            return
-        }
-        if (trimmed.length > 20) {
-            showToast("图集名称不能超过 20 字", dotHex = "#E06666")
-            return
-        }
-        viewModelScope.launch {
-            dao.insertCollection(CollectionEntity(name = trimmed))
-            dao.updatePhotosCollection(photoIds, trimmed)
-            showToast("已将 ${photoIds.size} 张照片加入「$trimmed」")
-        }
+        assignPhotosToCollectionInternal(
+            rawPhotoIds = photoIds,
+            rawCollectionName = collectionName,
+            allowEmpty = false,
+            restrictToVisible = false,
+            exitSelectionAfter = false,
+            actionVerb = "加入"
+        )
     }
 
     fun renameCollection(oldName: String, rawNewName: String) {
-        val cleanNew = rawNewName.trim().take(20)
-        if (cleanNew.isBlank() || cleanNew == MuseVaultConstants.COLLECTION_FAVORITES) {
-            showToast("图集名称无效或为系统保留名", dotHex = "#E06666")
-            return
-        }
+        val cleanNew = validateCollectionName(rawNewName, allowEmpty = false) ?: return
         if (oldName == cleanNew) return
         viewModelScope.launch {
             val renamed = dao.renameCollection(oldName, cleanNew)

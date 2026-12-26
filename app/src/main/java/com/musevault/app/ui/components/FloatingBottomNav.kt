@@ -19,7 +19,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Label
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -39,6 +41,12 @@ import androidx.compose.ui.unit.sp
 import com.musevault.app.ui.theme.MuseVaultTheme
 
 enum class MainTab { GALLERY, COLLECTIONS }
+
+enum class BatchDestructiveMode {
+    DELETE_PERMANENT,
+    REMOVE_FROM_COLLECTION,
+    UNFAVORITE
+}
 
 @Composable
 fun FloatingBottomNav(
@@ -105,6 +113,7 @@ fun FloatingBottomNav(
 @Composable
 fun BatchActionBar(
     selectedCount: Int,
+    destructiveMode: BatchDestructiveMode = BatchDestructiveMode.DELETE_PERMANENT,
     onAssignCollection: () -> Unit,
     onAddTag: () -> Unit,
     onDelete: () -> Unit,
@@ -112,6 +121,14 @@ fun BatchActionBar(
 ) {
     val colors = MuseVaultTheme.colors
     val enabled = selectedCount > 0
+    val (actionLabel, actionIcon, actionTint) = when (destructiveMode) {
+        BatchDestructiveMode.REMOVE_FROM_COLLECTION ->
+            Triple("移出图集", Icons.Outlined.RemoveCircleOutline, colors.textPrimary)
+        BatchDestructiveMode.UNFAVORITE ->
+            Triple("取消收藏", Icons.Outlined.FavoriteBorder, colors.textPrimary)
+        BatchDestructiveMode.DELETE_PERMANENT ->
+            Triple("移出", Icons.Outlined.DeleteOutline, colors.danger)
+    }
 
     Box(
         modifier = modifier
@@ -149,9 +166,9 @@ fun BatchActionBar(
                 onClick = onAddTag
             )
             BatchBarButton(
-                label = "移出",
-                icon = Icons.Outlined.DeleteOutline,
-                tint = colors.danger,
+                label = actionLabel,
+                icon = actionIcon,
+                tint = actionTint,
                 enabled = enabled,
                 onClick = onDelete
             )
