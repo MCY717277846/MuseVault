@@ -20,12 +20,17 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -40,12 +45,17 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,11 +102,16 @@ fun GalleryScreen(
     onResetFilters: () -> Unit,
     onPhotoClick: (String) -> Unit,
     onToggleLiked: (String, Boolean) -> Unit,
+    onAddPhotosToCollection: (List<String>, String) -> Unit,
     onEmptyImportClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = MuseVaultTheme.colors
     var tagPendingDelete by remember { mutableStateOf<String?>(null) }
+    var showAddPhotosSheet by remember { mutableStateOf(false) }
+
+    val activeCustomCollection = filterState.activeCollection
+        ?.takeIf { it != MuseVaultConstants.COLLECTION_FAVORITES }
 
     val colorCounts = remember(allPhotos) {
         allPhotos.groupingBy { it.photo.colorFamily }.eachCount()
@@ -165,13 +180,39 @@ fun GalleryScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                HeaderIconButton(active = false, onClick = onToggleTheme) {
-                    Icon(
-                        imageVector = if (isDarkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                        contentDescription = "切换主题",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                if (activeCustomCollection != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(colors.pillBg)
+                            .border(1.dp, colors.border, RoundedCornerShape(999.dp))
+                            .clickable { showAddPhotosSheet = true }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "添加照片",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "添加照片",
+                            color = colors.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                } else {
+                    HeaderIconButton(active = false, onClick = onToggleTheme) {
+                        Icon(
+                            imageVector = if (isDarkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                            contentDescription = "切换主题",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
 
                 val activeColorObj = MuseVaultConstants.COLOR_FAMILIES.find { it.id == filterState.activeColor }
@@ -224,7 +265,7 @@ fun GalleryScreen(
             }
         }
 
-        // 2. Expandable Search Bar
+        // 2. Expandable Search Bar (BUG-1.1-5: concise placeholder for narrow screens)
         AnimatedVisibility(
             visible = filterState.searchOpen,
             enter = expandVertically() + fadeIn(),
@@ -251,7 +292,7 @@ fun GalleryScreen(
                 Box(modifier = Modifier.weight(1f)) {
                     if (filterState.searchQuery.isEmpty()) {
                         Text(
-                            text = "搜索标题、标签、Hex色值、笔记、镜头…",
+                            text = "搜索标题、标签、色值或笔记",
                             color = colors.textMuted,
                             fontSize = 13.sp,
                             maxLines = 1,
@@ -280,7 +321,7 @@ fun GalleryScreen(
             }
         }
 
-        // 3. Dynamic Color Filter Bar (only shows color families present in vault)
+        // 3. Dynamic Color Filter Bar
         AnimatedVisibility(
             visible = filterState.colorBarOpen,
             enter = expandVertically() + fadeIn(),
@@ -352,7 +393,7 @@ fun GalleryScreen(
             }
         }
 
-        // 4. Horizontal Scrollable Tag Pills (ONLY "全部" + actual Room tags; long-press to delete)
+        // 4. Horizontal Scrollable Tag Pills
         if (availableTags.size > 1 || filterState.activeTag != MuseVaultConstants.TAG_ALL) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -435,6 +476,9 @@ fun GalleryScreen(
 
         // 6. Dual-Column Borderless Masonry Grid or Empty State
         if (photos.isEmpty()) {
+            val isEmptyCustomCollection = activeCustomCollection != null && !hasExtraFilter && allPhotos.isNotEmpty()
+            val primaryAction = allPhotos.isEmpty() || isEmptyCustomCollection
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -452,12 +496,11 @@ fun GalleryScreen(
                         modifier = Modifier.size(32.dp)
                     )
                     Text(
-                        text = if (allPhotos.isEmpty()) {
-                            "你的灵感库还是空的\n点击下方 + 批量导入摄影参考"
-                        } else if (filterState.activeCollection != null && !hasExtraFilter) {
-                            "图集「${filterState.activeCollection}」暂无照片\n可在任意作品详情页中修改归属图集"
-                        } else {
-                            "当前筛选条件下暂无灵感画面"
+                        text = when {
+                            allPhotos.isEmpty() -> "你的灵感库还是空的\n点击下方 + 批量导入摄影参考"
+                            isEmptyCustomCollection -> "图集「$activeCustomCollection」暂无照片\n可直接从画廊挑选照片批量加入"
+                            filterState.activeCollection != null && !hasExtraFilter -> "「${filterState.activeCollection}」暂无照片"
+                            else -> "当前筛选条件下暂无灵感画面"
                         },
                         color = colors.textSecondary,
                         fontSize = 13.sp,
@@ -468,20 +511,28 @@ fun GalleryScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (allPhotos.isEmpty()) colors.primaryButtonBg else Color.Transparent)
+                            .background(if (primaryAction) colors.primaryButtonBg else Color.Transparent)
                             .border(
                                 1.dp,
-                                if (allPhotos.isEmpty()) colors.primaryButtonBg else colors.borderStrong,
+                                if (primaryAction) colors.primaryButtonBg else colors.borderStrong,
                                 RoundedCornerShape(999.dp)
                             )
                             .clickable(
-                                onClick = if (allPhotos.isEmpty()) onEmptyImportClick else onResetFilters
+                                onClick = when {
+                                    allPhotos.isEmpty() -> onEmptyImportClick
+                                    isEmptyCustomCollection -> { { showAddPhotosSheet = true } }
+                                    else -> onResetFilters
+                                }
                             )
                             .padding(horizontal = 18.dp, vertical = 8.dp)
                     ) {
                         Text(
-                            text = if (allPhotos.isEmpty()) "导入本地图片" else "查看全部画廊",
-                            color = if (allPhotos.isEmpty()) colors.primaryButtonText else colors.textPrimary,
+                            text = when {
+                                allPhotos.isEmpty() -> "导入本地图片"
+                                isEmptyCustomCollection -> "+ 添加照片"
+                                else -> "查看全部画廊"
+                            },
+                            color = if (primaryAction) colors.primaryButtonText else colors.textPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
@@ -507,7 +558,20 @@ fun GalleryScreen(
         }
     }
 
-    // Confirm Global Tag Delete Dialog (on long-press of a custom tag pill)
+    // Batch Add Existing Photos to Custom Collection Sheet (BUG-1.1-2)
+    if (showAddPhotosSheet && activeCustomCollection != null) {
+        AddPhotosToCollectionSheet(
+            collectionName = activeCustomCollection,
+            allPhotos = allPhotos,
+            onDismiss = { showAddPhotosSheet = false },
+            onConfirm = { selectedIds ->
+                onAddPhotosToCollection(selectedIds, activeCustomCollection)
+                showAddPhotosSheet = false
+            }
+        )
+    }
+
+    // Confirm Global Tag Delete Dialog
     val pendingTag = tagPendingDelete
     if (pendingTag != null) {
         AlertDialog(
@@ -531,6 +595,170 @@ fun GalleryScreen(
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddPhotosToCollectionSheet(
+    collectionName: String,
+    allPhotos: List<PhotoWithTags>,
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>) -> Unit
+) {
+    val colors = MuseVaultTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val candidates = remember(allPhotos, collectionName) {
+        allPhotos.filter { it.photo.collection != collectionName }
+    }
+    var selectedIds by remember(collectionName) { mutableStateOf(emptySet<String>()) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.drawer,
+        contentColor = colors.textPrimary,
+        scrimColor = colors.background.copy(alpha = 0.65f),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp, bottom = 10.dp)
+                    .size(width = 36.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(colors.handle)
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 22.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "添加照片到「$collectionName」",
+                    color = colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "已选 ${selectedIds.size} 张",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            if (candidates.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (allPhotos.isEmpty()) "画廊暂无照片，请先导入图片" else "画廊中的照片已全部在此图集中",
+                        color = colors.textMuted,
+                        fontSize = 13.sp
+                    )
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                ) {
+                    items(candidates, key = { it.photo.id }) { item ->
+                        val id = item.photo.id
+                        val isSelected = id in selectedIds
+                        Box(
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(colors.elevated)
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.border(2.dp, colors.primaryButtonBg, RoundedCornerShape(4.dp))
+                                    } else {
+                                        Modifier.border(0.5.dp, colors.border, RoundedCornerShape(4.dp))
+                                    }
+                                )
+                                .clickable {
+                                    selectedIds = if (isSelected) selectedIds - id else selectedIds + id
+                                }
+                        ) {
+                            AsyncImage(
+                                model = File(item.photo.filePath),
+                                contentDescription = item.photo.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isSelected) colors.primaryButtonBg else Color.Black.copy(alpha = 0.42f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) colors.primaryButtonBg else Color.White.copy(alpha = 0.7f),
+                                        CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "已选中",
+                                        tint = colors.primaryButtonText,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .alpha(if (selectedIds.isNotEmpty()) 1f else 0.42f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.primaryButtonBg)
+                        .clickable(enabled = selectedIds.isNotEmpty()) {
+                            onConfirm(selectedIds.toList())
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (selectedIds.isNotEmpty()) "加入图集（已选 ${selectedIds.size} 张）" else "请选择要加入的照片",
+                        color = colors.primaryButtonText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
     }
 }
 

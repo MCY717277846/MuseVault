@@ -381,14 +381,38 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun createCollection(rawName: String) {
-        val clean = rawName.trim().take(20)
-        if (clean.isBlank() || clean == MuseVaultConstants.COLLECTION_FAVORITES) {
+        val trimmed = rawName.trim()
+        if (trimmed.isBlank() || trimmed == MuseVaultConstants.COLLECTION_FAVORITES) {
             showToast("图集名称无效或为系统保留名", dotHex = "#E06666")
             return
         }
+        if (trimmed.length > 20) {
+            showToast("图集名称不能超过 20 字", dotHex = "#E06666")
+            return
+        }
         viewModelScope.launch {
-            dao.insertCollection(CollectionEntity(name = clean))
-            showToast("已新建图集「$clean」")
+            val rowId = dao.insertCollection(CollectionEntity(name = trimmed))
+            if (rowId == -1L) {
+                showToast("图集「$trimmed」已存在", dotHex = "#E06666")
+            } else {
+                showToast("已新建图集「$trimmed」")
+            }
+        }
+    }
+
+    fun addPhotosToCollection(photoIds: List<String>, collectionName: String) {
+        val trimmed = collectionName.trim()
+        if (photoIds.isEmpty() || trimmed.isBlank() || trimmed == MuseVaultConstants.COLLECTION_FAVORITES) {
+            return
+        }
+        if (trimmed.length > 20) {
+            showToast("图集名称不能超过 20 字", dotHex = "#E06666")
+            return
+        }
+        viewModelScope.launch {
+            dao.insertCollection(CollectionEntity(name = trimmed))
+            dao.updatePhotosCollection(photoIds, trimmed)
+            showToast("已将 ${photoIds.size} 张照片加入「$trimmed」")
         }
     }
 

@@ -113,13 +113,16 @@ interface PhotoDao {
     suspend fun getCollectionByName(name: String): CollectionEntity?
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertCollection(collection: CollectionEntity)
+    suspend fun insertCollection(collection: CollectionEntity): Long
 
     @Query("DELETE FROM collections WHERE name = :name")
     suspend fun deleteCollectionRow(name: String)
 
     @Query("UPDATE photos SET collection = :newName WHERE collection = :oldName")
     suspend fun updatePhotosCollectionName(oldName: String, newName: String)
+
+    @Query("UPDATE photos SET collection = :collection WHERE id IN (:photoIds)")
+    suspend fun updatePhotosCollection(photoIds: List<String>, collection: String)
 
     @Transaction
     suspend fun renameCollection(oldName: String, newName: String): Boolean {

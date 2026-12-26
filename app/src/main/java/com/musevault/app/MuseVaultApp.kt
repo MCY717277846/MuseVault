@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.musevault.app.ui.collections.CollectionsScreen
 import com.musevault.app.ui.components.FloatingBottomNav
@@ -107,6 +108,7 @@ fun MuseVaultApp(
                             viewModel.openDetail(id)
                         },
                         onToggleLiked = viewModel::toggleLiked,
+                        onAddPhotosToCollection = viewModel::addPhotosToCollection,
                         onEmptyImportClick = launchPicker
                     )
                 }
@@ -186,7 +188,8 @@ fun MuseVaultApp(
             ToastOverlay(
                 toast = toast,
                 onDismiss = viewModel::dismissToast,
-                modifier = Modifier.align(Alignment.TopCenter)
+                bottomPadding = if (detailPhotoId != null) 28.dp else 86.dp,
+                modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
     }

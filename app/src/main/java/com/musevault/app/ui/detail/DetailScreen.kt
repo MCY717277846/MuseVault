@@ -137,6 +137,7 @@ fun DetailScreen(
     var moreMenuOpen by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showCollectionDialog by remember { mutableStateOf(false) }
+    var showExifDialog by remember { mutableStateOf(false) }
 
     // Editing states decoupled cleanly from HorizontalPager page switches
     var copiedHex by remember { mutableStateOf<String?>(null) }
@@ -706,13 +707,14 @@ fun DetailScreen(
                             }
                         }
 
-                        // EXIF Monospace Row
+                        // EXIF Monospace Row (tap to inspect full EXIF & resolution)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(colors.subtleBg)
                                 .border(1.dp, colors.border, RoundedCornerShape(8.dp))
+                                .clickable { showExifDialog = true }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -731,7 +733,16 @@ fun DetailScreen(
                                 text = currentPhoto.cameraModel,
                                 color = colors.textMuted,
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(0.55f, fill = false)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "›",
+                                color = colors.textMuted,
+                                fontSize = 13.sp
                             )
                         }
 
@@ -963,6 +974,77 @@ fun DetailScreen(
                     Text("关闭", color = colors.textSecondary)
                 }
             }
+        )
+    }
+
+    // Full EXIF & Resolution Detail Dialog (BUG-1.1-1)
+    if (showExifDialog) {
+        val resolutionText = if (currentPhoto.width > 0 && currentPhoto.height > 0) {
+            "${currentPhoto.width} × ${currentPhoto.height} px"
+        } else {
+            "未知分辨率"
+        }
+        val copySummary = buildString {
+            append(currentPhoto.cameraModel)
+            append(" · ")
+            append(currentPhoto.exifParams)
+            if (currentPhoto.width > 0 && currentPhoto.height > 0) {
+                append(" · ${currentPhoto.width}×${currentPhoto.height}")
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showExifDialog = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            title = { Text("拍摄参数（EXIF）", fontSize = 16.sp, fontWeight = FontWeight.Medium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ExifDetailItem(label = "曝光与焦段", value = currentPhoto.exifParams)
+                    ExifDetailItem(label = "相机型号", value = currentPhoto.cameraModel)
+                    ExifDetailItem(label = "图片分辨率", value = resolutionText)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboardManager.setText(AnnotatedString(copySummary))
+                    showExifDialog = false
+                    onShowToast("已复制拍摄参数", "#F5F5F5")
+                }) {
+                    Text("复制参数", color = colors.textPrimary, fontWeight = FontWeight.Medium)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExifDialog = false }) {
+                    Text("关闭", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ExifDetailItem(label: String, value: String) {
+    val colors = MuseVaultTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.subtleBg)
+            .border(1.dp, colors.border, RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = label,
+            color = colors.textMuted,
+            fontSize = 11.sp
+        )
+        Text(
+            text = value,
+            color = colors.textPrimary,
+            fontSize = 13.sp,
+            fontFamily = FontFamily.Monospace,
+            lineHeight = 19.sp
         )
     }
 }

@@ -11,9 +11,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.musevault.app.ui.theme.MuseVaultTheme
@@ -43,20 +44,21 @@ data class ToastMessage(
 fun ToastOverlay(
     toast: ToastMessage?,
     onDismiss: () -> Unit,
+    bottomPadding: Dp = 86.dp,
     modifier: Modifier = Modifier
 ) {
     val colors = MuseVaultTheme.colors
 
     Box(
         modifier = modifier
-            .statusBarsPadding()
-            .padding(top = 12.dp, start = 16.dp, end = 16.dp),
-        contentAlignment = Alignment.TopCenter
+            .navigationBarsPadding()
+            .padding(bottom = bottomPadding, start = 16.dp, end = 16.dp),
+        contentAlignment = Alignment.BottomCenter
     ) {
         AnimatedVisibility(
             visible = toast != null,
-            enter = fadeIn() + slideInVertically { -it / 2 },
-            exit = fadeOut() + slideOutVertically { -it / 2 }
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 }
         ) {
             if (toast != null) {
                 val defaultDot = colors.textPrimary
