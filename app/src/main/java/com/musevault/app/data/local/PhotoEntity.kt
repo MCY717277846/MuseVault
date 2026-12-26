@@ -12,7 +12,8 @@ import androidx.room.Relation
         Index(value = ["collection"]),
         Index(value = ["colorFamily"]),
         Index(value = ["createdAt"]),
-        Index(value = ["liked"])
+        Index(value = ["liked"]),
+        Index(value = ["contentHash"])
     ]
 )
 data class PhotoEntity(
@@ -28,7 +29,9 @@ data class PhotoEntity(
     val cameraModel: String,
     val note: String,
     val liked: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val contentHash: String = "",
+    val dHash: Long? = null
 ) {
     fun paletteList(): List<String> =
         paletteHexes.split(",")

@@ -98,7 +98,7 @@ fun GalleryScreen(
     onSelectColor: (String?) -> Unit,
     onSelectTag: (String) -> Unit,
     onDeleteTagGlobally: (String) -> Unit,
-    onClearCollection: () -> Unit,
+    onBackFromDrilldown: () -> Unit,
     onResetFilters: () -> Unit,
     onPhotoClick: (String) -> Unit,
     onToggleLiked: (String, Boolean) -> Unit,
@@ -112,6 +112,18 @@ fun GalleryScreen(
 
     val activeCustomCollection = filterState.activeCollection
         ?.takeIf { it != MuseVaultConstants.COLLECTION_FAVORITES }
+    val activeColorObj = MuseVaultConstants.COLOR_FAMILIES.find { it.id == filterState.activeColor }
+    val isDrilldown = filterState.activeCollection != null ||
+        filterState.duplicateOnly ||
+        filterState.openedFromTab != null
+
+    val headerTitle = when {
+        filterState.duplicateOnly -> "疑似重复"
+        filterState.activeCollection != null -> filterState.activeCollection
+        filterState.openedFromTab != null && activeColorObj != null -> "色系 · ${activeColorObj.name}"
+        else -> "MuseVault"
+    }
+    val headerSubtitle = if (isDrilldown) "${photos.size} 张" else "瞬境"
 
     val colorCounts = remember(allPhotos) {
         allPhotos.groupingBy { it.photo.colorFamily }.eachCount()
@@ -140,17 +152,17 @@ fun GalleryScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
-                if (filterState.activeCollection != null) {
+                if (isDrilldown) {
                     Box(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
-                            .clickable(onClick = onClearCollection),
+                            .clickable(onClick = onBackFromDrilldown),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                            contentDescription = "返回画廊",
+                            contentDescription = "返回",
                             tint = colors.textPrimary,
                             modifier = Modifier.size(22.dp)
                         )
@@ -158,7 +170,7 @@ fun GalleryScreen(
                     Spacer(Modifier.width(2.dp))
                 }
                 Text(
-                    text = filterState.activeCollection ?: "MuseVault",
+                    text = headerTitle,
                     color = colors.textPrimary,
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Medium,
@@ -169,7 +181,7 @@ fun GalleryScreen(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (filterState.activeCollection != null) "${photos.size} 张" else "瞬境",
+                    text = headerSubtitle,
                     color = colors.textMuted,
                     fontSize = 12.sp,
                     letterSpacing = 0.8.sp
@@ -477,6 +489,7 @@ fun GalleryScreen(
         // 6. Dual-Column Borderless Masonry Grid or Empty State
         if (photos.isEmpty()) {
             val isEmptyCustomCollection = activeCustomCollection != null && !hasExtraFilter && allPhotos.isNotEmpty()
+            val isEmptyDuplicates = filterState.duplicateOnly && !hasExtraFilter
             val primaryAction = allPhotos.isEmpty() || isEmptyCustomCollection
 
             Box(
@@ -498,6 +511,7 @@ fun GalleryScreen(
                     Text(
                         text = when {
                             allPhotos.isEmpty() -> "你的灵感库还是空的\n点击下方 + 批量导入摄影参考"
+                            isEmptyDuplicates -> "当前已无疑似重复照片"
                             isEmptyCustomCollection -> "图集「$activeCustomCollection」暂无照片\n可直接从画廊挑选照片批量加入"
                             filterState.activeCollection != null && !hasExtraFilter -> "「${filterState.activeCollection}」暂无照片"
                             else -> "当前筛选条件下暂无灵感画面"
@@ -520,6 +534,7 @@ fun GalleryScreen(
                             .clickable(
                                 onClick = when {
                                     allPhotos.isEmpty() -> onEmptyImportClick
+                                    isEmptyDuplicates -> onBackFromDrilldown
                                     isEmptyCustomCollection -> { { showAddPhotosSheet = true } }
                                     else -> onResetFilters
                                 }
@@ -529,6 +544,7 @@ fun GalleryScreen(
                         Text(
                             text = when {
                                 allPhotos.isEmpty() -> "导入本地图片"
+                                isEmptyDuplicates -> "返回策展"
                                 isEmptyCustomCollection -> "+ 添加照片"
                                 else -> "查看全部画廊"
                             },

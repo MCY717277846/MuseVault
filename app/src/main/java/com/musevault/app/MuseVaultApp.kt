@@ -40,6 +40,7 @@ fun MuseVaultApp(
     val filterState by viewModel.filterState.collectAsStateWithLifecycle()
     val allPhotos by viewModel.allPhotos.collectAsStateWithLifecycle()
     val filteredPhotos by viewModel.filteredPhotos.collectAsStateWithLifecycle()
+    val duplicatePhotoIds by viewModel.duplicatePhotoIds.collectAsStateWithLifecycle()
     val availableTags by viewModel.availableTags.collectAsStateWithLifecycle()
     val customCollections by viewModel.customCollections.collectAsStateWithLifecycle()
     val detailPhotoId by viewModel.detailPhotoId.collectAsStateWithLifecycle()
@@ -99,7 +100,7 @@ fun MuseVaultApp(
                         onSelectColor = viewModel::selectColor,
                         onSelectTag = viewModel::selectTag,
                         onDeleteTagGlobally = viewModel::deleteTagGlobally,
-                        onClearCollection = viewModel::clearCollection,
+                        onBackFromDrilldown = viewModel::backFromDrilldown,
                         onResetFilters = viewModel::resetFilters,
                         onPhotoClick = { id ->
                             detailPhotoIdsSnapshot = filteredPhotos
@@ -117,10 +118,12 @@ fun MuseVaultApp(
                     CollectionsScreen(
                         allPhotos = allPhotos,
                         customCollections = customCollections,
+                        duplicateCount = duplicatePhotoIds.size,
                         isDarkTheme = isDarkTheme,
                         onToggleTheme = viewModel::toggleTheme,
                         onOpenCollection = viewModel::openCollection,
                         onOpenColorFamily = viewModel::openColorFromArchive,
+                        onOpenDuplicates = viewModel::openDuplicatesFromCollections,
                         onCreateCollection = viewModel::createCollection,
                         onRenameCollection = viewModel::renameCollection,
                         onDeleteCollection = viewModel::deleteCollection

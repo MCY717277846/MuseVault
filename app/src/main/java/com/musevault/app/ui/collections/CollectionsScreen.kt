@@ -69,10 +69,12 @@ private data class CollectionCardItem(
 fun CollectionsScreen(
     allPhotos: List<PhotoWithTags>,
     customCollections: List<CollectionEntity>,
+    duplicateCount: Int,
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
     onOpenCollection: (String) -> Unit,
     onOpenColorFamily: (String) -> Unit,
+    onOpenDuplicates: () -> Unit,
     onCreateCollection: (String) -> Unit,
     onRenameCollection: (String, String) -> Unit,
     onDeleteCollection: (String) -> Unit,
@@ -338,19 +340,20 @@ fun CollectionsScreen(
 
             Spacer(Modifier.height(18.dp))
 
-            // Section 3: Minimalist Local Storage & Theme Status Card
-            Row(
+            // Section 3: Minimalist Local Storage & Conditional Duplicate Cleanup Card
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(colors.surface)
                     .border(1.dp, colors.border, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
                     Text(
                         text = "纯本地离线存储 · ${if (isDarkTheme) "暗黑模式" else "浅色模式"}",
                         color = colors.textPrimary,
@@ -363,6 +366,36 @@ fun CollectionsScreen(
                         color = colors.textMuted,
                         fontSize = 11.sp
                     )
+                }
+
+                if (duplicateCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(colors.border)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenDuplicates)
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "发现 $duplicateCount 张疑似重复 · 点击整理",
+                            color = colors.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "整理疑似重复",
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
         }

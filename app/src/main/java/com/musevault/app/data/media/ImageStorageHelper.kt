@@ -9,7 +9,10 @@ import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.UUID
 
 data class StoredImageResult(
@@ -17,7 +20,8 @@ data class StoredImageResult(
     val title: String,
     val filePath: String,
     val width: Int,
-    val height: Int
+    val height: Int,
+    val contentHash: String
 )
 
 data class PeekedImageMetadata(
@@ -92,6 +96,9 @@ object ImageStorageHelper {
             )
         }
 
+    /**
+     * 拷贝外部 Uri 到私有目录，同时在单次流拷贝中流式计算 SHA-256（零额外开流）。
+     */
     suspend fun copyUriToVault(context: Context, uri: Uri): StoredImageResult =
         withContext(Dispatchers.IO) {
             val id = UUID.randomUUID().toString()
@@ -100,12 +107,16 @@ object ImageStorageHelper {
             val targetFile = File(getVaultDir(context), "$id.$ext")
 
             try {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(targetFile).use { output ->
-                        input.copyTo(output)
+                val digest = MessageDigest.getInstance("SHA-256")
+                context.contentResolver.openInputStream(uri)?.use { rawInput ->
+                    DigestInputStream(rawInput, digest).use { digestInput ->
+                        FileOutputStream(targetFile).use { output ->
+                            digestInput.copyTo(output)
+                        }
                     }
                 } ?: throw IllegalStateException("无法读取所选图片内容")
 
+                val sha256 = digest.digest().toHexString()
                 val (w, h) = readRealDimensions(targetFile)
                 val cleanTitle = sanitizeTitle(displayName)
 
@@ -114,12 +125,34 @@ object ImageStorageHelper {
                     title = cleanTitle,
                     filePath = targetFile.absolutePath,
                     width = w,
-                    height = h
+                    height = h,
+                    contentHash = sha256
                 )
             } catch (t: Throwable) {
                 deleteFileQuietly(targetFile.absolutePath)
                 throw t
             }
+        }
+
+    /**
+     * 供后台懒补算存量照片的 SHA-256 指纹使用。
+     */
+    suspend fun computeFileSha256(filePath: String): String =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(filePath)
+                if (!file.exists()) return@runCatching ""
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(16 * 1024)
+                FileInputStream(file).use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        digest.update(buffer, 0, read)
+                    }
+                }
+                digest.digest().toHexString()
+            }.getOrDefault("")
         }
 
     fun sanitizeTitle(rawDisplayName: String?): String {
@@ -140,6 +173,17 @@ object ImageStorageHelper {
             val file = File(filePath)
             if (file.exists()) file.delete()
         }
+    }
+
+    private fun ByteArray.toHexString(): String {
+        val hexChars = "0123456789abcdef"
+        val sb = StringBuilder(size * 2)
+        for (b in this) {
+            val v = b.toInt() and 0xFF
+            sb.append(hexChars[v ushr 4])
+            sb.append(hexChars[v and 0x0F])
+        }
+        return sb.toString()
     }
 
     private fun isRotated90(orientation: Int): Boolean {

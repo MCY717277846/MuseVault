@@ -163,6 +163,14 @@ fun DetailScreen(
         }
     }
 
+    // Auto-reset swatch highlight & HEX badge 1.8s after copy (BUG-1.2-1)
+    LaunchedEffect(copiedHex) {
+        if (copiedHex != null) {
+            delay(1_800L)
+            copiedHex = null
+        }
+    }
+
     // Subtle fullscreen edge cue: fades out automatically after 1.8s without Toast spam
     LaunchedEffect(chromeHidden) {
         if (chromeHidden) {

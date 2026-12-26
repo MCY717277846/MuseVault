@@ -140,4 +140,21 @@ interface PhotoDao {
         updatePhotosCollectionName(oldName = name, newName = "")
         deleteCollectionRow(name = name)
     }
+
+    // ==================== Duplicate Fingerprints ====================
+
+    @Query("SELECT id, contentHash, dHash FROM photos")
+    suspend fun getAllFingerprints(): List<PhotoFingerprint>
+
+    @Query("SELECT * FROM photos WHERE contentHash = '' ORDER BY createdAt DESC")
+    suspend fun getPhotosMissingFingerprint(): List<PhotoEntity>
+
+    @Query("UPDATE photos SET contentHash = :contentHash, dHash = :dHash WHERE id = :photoId")
+    suspend fun updateFingerprint(photoId: String, contentHash: String, dHash: Long?)
 }
+
+data class PhotoFingerprint(
+    val id: String,
+    val contentHash: String,
+    val dHash: Long?
+)
