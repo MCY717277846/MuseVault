@@ -153,6 +153,9 @@ interface PhotoDao {
     @Query("UPDATE photos SET contentHash = :contentHash, dHash = :dHash WHERE id = :photoId")
     suspend fun updateFingerprint(photoId: String, contentHash: String, dHash: Long?)
 
+    @Query("UPDATE photos SET colorFamily = :colorFamily WHERE id = :photoId")
+    suspend fun updateColorFamily(photoId: String, colorFamily: String)
+
     @Query("UPDATE photos SET colorFamily = :colorFamily, paletteHexes = :paletteHexes WHERE id = :photoId")
     suspend fun updateColorProfile(photoId: String, colorFamily: String, paletteHexes: String)
 

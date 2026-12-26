@@ -48,8 +48,7 @@ import java.io.File
 data class ColorFamilyInfo(
     val id: String,
     val name: String,
-    val hex: String,
-    val desc: String
+    val hex: String
 )
 
 data class GalleryFilterState(
@@ -73,13 +72,17 @@ data class PendingImportItem(
     val sourceUri: Uri,
     val isAnalyzing: Boolean = true,
     val paletteHexes: List<String> = listOf("#1C1C1E", "#3A3A3C", "#636366", "#8E8E93", "#C7C7CC"),
-    val colorFamily: String = "mono",
+    val colorFamily: String = "gray",
+    val manualColorFamily: String? = null,
     val dHash: Long? = null,
     val exifParams: String = "正在解析参数…",
     val cameraModel: String = "LOCAL",
     val width: Int = 0,
     val height: Int = 0
-)
+) {
+    val effectiveColorFamily: String
+        get() = manualColorFamily ?: colorFamily
+}
 
 data class PendingImportBatchState(
     val batchId: Long = System.nanoTime(),
@@ -99,35 +102,60 @@ object MuseVaultConstants {
     const val DHASH_SIMILAR_THRESHOLD = 5
 
     val COLOR_FAMILIES = listOf(
-        ColorFamilyInfo("amber", "琥珀黄", "#D4A359", "暖光 · 逆光 · 胶片日落"),
-        ColorFamilyInfo("morandi", "莫兰迪蓝", "#6B8299", "蓝调时刻 · 冷峻 · 雨夜"),
-        ColorFamilyInfo("pine", "墨绿", "#3D5A4C", "静谧 · 森林 · 阴天质感"),
-        ColorFamilyInfo("crimson", "赤红", "#A6443E", "情绪 · 戏剧光 · 建筑"),
-        ColorFamilyInfo("mono", "黑白灰", "#8A8A8A", "光影 · 留白 · 极简构成")
+        // Chromatic (9)
+        ColorFamilyInfo("red", "红", "#C94A4A"),
+        ColorFamilyInfo("orange", "橙", "#D9823B"),
+        ColorFamilyInfo("yellow", "黄", "#D9B84A"),
+        ColorFamilyInfo("green", "绿", "#4E8A5E"),
+        ColorFamilyInfo("cyan", "青", "#4A9E9E"),
+        ColorFamilyInfo("blue", "蓝", "#4B74B5"),
+        ColorFamilyInfo("purple", "紫", "#7E5FA8"),
+        ColorFamilyInfo("pink", "粉", "#D88BA6"),
+        ColorFamilyInfo("brown", "棕", "#8B5E3C"),
+        // Neutral (3)
+        ColorFamilyInfo("white", "白", "#F5F5F5"),
+        ColorFamilyInfo("gray", "灰", "#8A8A8A"),
+        ColorFamilyInfo("black", "黑", "#1E1E1E")
     )
+
+    fun colorFamilyById(id: String): ColorFamilyInfo? = COLOR_FAMILIES.find { it.id == id }
+
+    fun colorName(id: String): String = colorFamilyById(id)?.name ?: "灰"
 
     fun suggestLocalTags(colorFamily: String, width: Int, height: Int): List<String> {
         val suggestions = mutableListOf<String>()
         when (colorFamily) {
-            "amber" -> {
-                suggestions.add("#暖调")
-                suggestions.add("#逆光")
-            }
-            "morandi" -> {
-                suggestions.add("#蓝调时刻")
-                suggestions.add("#冷色调")
-            }
-            "pine" -> {
-                suggestions.add("#静谧")
-                suggestions.add("#自然光")
-            }
-            "crimson" -> {
+            "red" -> {
                 suggestions.add("#情绪")
                 suggestions.add("#高对比")
             }
-            "mono" -> {
-                suggestions.add("#黑白")
+            "orange", "yellow", "brown" -> {
+                suggestions.add("#暖调")
+                suggestions.add("#逆光")
+            }
+            "green" -> {
+                suggestions.add("#自然光")
+                suggestions.add("#静谧")
+            }
+            "cyan", "blue" -> {
+                suggestions.add("#冷色调")
+                suggestions.add("#蓝调时刻")
+            }
+            "purple", "pink" -> {
+                suggestions.add("#氛围感")
+                suggestions.add("#霞光")
+            }
+            "white" -> {
                 suggestions.add("#留白")
+                suggestions.add("#极简")
+            }
+            "gray" -> {
+                suggestions.add("#黑白")
+                suggestions.add("#极简")
+            }
+            "black" -> {
+                suggestions.add("#暗调")
+                suggestions.add("#光影")
             }
             else -> Unit
         }
@@ -766,6 +794,34 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
         _detailPhotoId.value = null
     }
 
+    fun updateColorFamily(photoId: String, colorFamily: String) {
+        val info = MuseVaultConstants.colorFamilyById(colorFamily) ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.updateColorFamily(photoId, info.id)
+            withContext(Dispatchers.Main) {
+                showToast("主色已调整为「${info.name}」", dotHex = info.hex)
+            }
+        }
+    }
+
+    fun openColorFromDetail(colorId: String) {
+        if (MuseVaultConstants.colorFamilyById(colorId) == null) return
+        exitSelectionMode()
+        _detailPhotoId.value = null
+        _filterState.update {
+            it.copy(
+                activeCollection = null,
+                duplicateOnly = false,
+                openedFromTab = null,
+                activeTag = MuseVaultConstants.TAG_ALL,
+                activeColor = colorId,
+                colorBarOpen = true,
+                searchQuery = ""
+            )
+        }
+        _activeTab.value = MainTab.GALLERY
+    }
+
     fun toggleLiked(photoId: String, currentlyLiked: Boolean) {
         val next = !currentlyLiked
         viewModelScope.launch {
@@ -927,7 +983,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
                         val paletteRes = withTimeoutOrNull(SINGLE_ITEM_TIMEOUT_MS) {
                             PaletteExtractor.extractFromUri(context, uri)
-                        } ?: PaletteResult(FALLBACK_PALETTE, "mono", dHash = null)
+                        } ?: PaletteResult(FALLBACK_PALETTE, "gray", dHash = null)
 
                         _pendingImportBatch.update { batch ->
                             if (batch == null || batch.batchId != batchId) return@update batch
@@ -957,6 +1013,18 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
         _pendingImportBatch.update { batch ->
             if (batch == null) null
             else batch.copy(currentIndex = index.coerceIn(0, batch.items.lastIndex))
+        }
+    }
+
+    fun overridePendingImportColor(uri: Uri, colorFamily: String) {
+        if (MuseVaultConstants.colorFamilyById(colorFamily) == null) return
+        _pendingImportBatch.update { batch ->
+            if (batch == null) null
+            else batch.copy(
+                items = batch.items.map { item ->
+                    if (item.sourceUri == uri) item.copy(manualColorFamily = colorFamily) else item
+                }
+            )
         }
     }
 
@@ -1033,7 +1101,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
 
                                 if (!item.isAnalyzing) {
                                     finalHexes = item.paletteHexes
-                                    finalColorFamily = item.colorFamily
+                                    finalColorFamily = item.effectiveColorFamily
                                     finalDHash = item.dHash
                                     finalExif = item.exifParams
                                     finalCamera = item.cameraModel
@@ -1041,7 +1109,7 @@ class MuseVaultViewModel(application: Application) : AndroidViewModel(applicatio
                                     val paletteRes = PaletteExtractor.extractFromFile(stored.filePath)
                                     val exifRes = ExifReader.readFromFile(stored.filePath)
                                     finalHexes = paletteRes.hexes
-                                    finalColorFamily = paletteRes.colorFamily
+                                    finalColorFamily = item.manualColorFamily ?: paletteRes.colorFamily
                                     finalDHash = paletteRes.dHash
                                     finalExif = exifRes.exifParams
                                     finalCamera = exifRes.cameraModel

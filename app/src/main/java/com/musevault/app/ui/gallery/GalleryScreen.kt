@@ -410,7 +410,7 @@ fun GalleryScreen(
             }
         }
 
-        // 3. Dynamic Color Filter Bar (preserved across Detail open/close; no extra collapse X)
+        // 3. Dynamic 12-Color Filter Bar (preserved across Detail open/close; no extra collapse X)
         AnimatedVisibility(
             visible = filterState.colorBarOpen && !isSelectionMode,
             enter = expandVertically() + fadeIn(),
@@ -426,11 +426,11 @@ fun GalleryScreen(
                     .border(1.dp, colors.border, RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (activeColorFamilies.isEmpty()) {
                     Text(
-                        text = "导入图片后，将自动按主色系归类筛选",
+                        text = "导入图片后，将自动按主色归类筛选",
                         color = colors.textMuted,
                         fontSize = 12.sp
                     )
@@ -439,16 +439,18 @@ fun GalleryScreen(
                         text = if (activeColorObj != null) {
                             "${activeColorObj.name} (${colorCounts[activeColorObj.id] ?: 0})"
                         } else {
-                            "按色系筛选"
+                            "按主色筛选"
                         },
                         color = colors.textSecondary,
-                        fontSize = 12.sp
+                        fontSize = 12.sp,
+                        maxLines = 1
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        activeColorFamilies.forEach { family ->
+                        items(activeColorFamilies, key = { it.id }) { family ->
                             val isSelected = filterState.activeColor == family.id
                             Box(
                                 modifier = Modifier
@@ -459,23 +461,26 @@ fun GalleryScreen(
                                             Modifier
                                                 .border(2.dp, colors.textPrimary, CircleShape)
                                                 .padding(2.dp)
+                                                .clip(CircleShape)
+                                                .background(parseHexColor(family.hex))
+                                                .border(0.5.dp, colors.borderStrong, CircleShape)
                                         } else {
-                                            Modifier.border(1.dp, colors.borderStrong, CircleShape)
+                                            Modifier
+                                                .background(parseHexColor(family.hex))
+                                                .border(0.5.dp, colors.borderStrong, CircleShape)
                                         }
                                     )
-                                    .clip(CircleShape)
-                                    .background(parseHexColor(family.hex))
                                     .clickable { onSelectColor(family.id) }
                             )
                         }
-                        if (filterState.activeColor != null) {
-                            Text(
-                                text = "清除",
-                                color = colors.textSecondary,
-                                fontSize = 12.sp,
-                                modifier = Modifier.clickable { onSelectColor(null) }
-                            )
-                        }
+                    }
+                    if (filterState.activeColor != null) {
+                        Text(
+                            text = "清除",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.clickable { onSelectColor(null) }
+                        )
                     }
                 }
             }

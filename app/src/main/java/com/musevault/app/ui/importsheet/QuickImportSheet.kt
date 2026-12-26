@@ -64,6 +64,7 @@ fun QuickImportSheet(
     existingTags: List<String>,
     customCollections: List<CollectionEntity>,
     onSelectIndex: (Int) -> Unit,
+    onOverrideColorFamily: (Uri, String) -> Unit,
     onCreateCollection: (String) -> Unit,
     onDismiss: () -> Unit,
     onConfirmBatchImport: (
@@ -96,6 +97,7 @@ fun QuickImportSheet(
     var customTagInput by remember(batch.batchId) { mutableStateOf("") }
     var showNewCollectionInput by remember(batch.batchId) { mutableStateOf(false) }
     var newCollectionInput by remember(batch.batchId) { mutableStateOf("") }
+    var showColorPicker by remember(batch.batchId, current.sourceUri) { mutableStateOf(false) }
 
     val activeTags = if (applyToAll) sharedTags else (perUriTags[current.sourceUri] ?: emptySet())
     val activeCollection = if (applyToAll) sharedCollection else (perUriCollection[current.sourceUri] ?: "")
@@ -114,10 +116,10 @@ fun QuickImportSheet(
     }
 
     // Optional tag chips: existing Room tags + lightweight local suggestions + user-typed tags
-    val suggestedTags = remember(current.colorFamily, current.width, current.height, existingTags, activeTags) {
+    val suggestedTags = remember(current.effectiveColorFamily, current.width, current.height, existingTags, activeTags) {
         val fromRoom = existingTags.filter { it != MuseVaultConstants.TAG_ALL }
         val fromRules = if (!current.isAnalyzing) {
-            MuseVaultConstants.suggestLocalTags(current.colorFamily, current.width, current.height)
+            MuseVaultConstants.suggestLocalTags(current.effectiveColorFamily, current.width, current.height)
         } else emptyList()
         (activeTags.toList() + fromRoom + fromRules).distinct()
     }
@@ -246,16 +248,43 @@ fun QuickImportSheet(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val colorFamilyName = MuseVaultConstants.COLOR_FAMILIES
-                        .find { it.id == current.colorFamily }?.name ?: "复合色系"
-                    Text(
-                        text = if (current.isAnalyzing) "正在识别色彩与 EXIF…" else "色系归档 · $colorFamilyName",
-                        color = colors.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val activeColorInfo = MuseVaultConstants.colorFamilyById(current.effectiveColorFamily)
+                    val colorFamilyName = activeColorInfo?.name ?: "灰"
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !current.isAnalyzing && !batch.isSaving) {
+                                showColorPicker = !showColorPicker
+                            }
+                            .padding(vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (!current.isAnalyzing && activeColorInfo != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(parseHexColor(activeColorInfo.hex))
+                                    .border(0.5.dp, colors.borderStrong, CircleShape)
+                            )
+                        }
+                        Text(
+                            text = if (current.isAnalyzing) "正在识别色彩与 EXIF…" else "主色 · $colorFamilyName",
+                            color = colors.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!current.isAnalyzing) {
+                            Text(
+                                text = if (showColorPicker) "收起" else "改选",
+                                color = colors.textMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
                     Text(
                         text = "${current.cameraModel} · ${current.exifParams}",
                         color = colors.textMuted,
@@ -287,6 +316,56 @@ fun QuickImportSheet(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Inline 12-Color Manual Override Picker
+            if (showColorPicker && !current.isAnalyzing) {
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.subtleBg)
+                        .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    MuseVaultConstants.COLOR_FAMILIES.forEach { family ->
+                        val selected = current.effectiveColorFamily == family.id
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) colors.primaryButtonBg else colors.surface)
+                                .border(
+                                    1.dp,
+                                    if (selected) colors.primaryButtonBg else colors.border,
+                                    RoundedCornerShape(999.dp)
+                                )
+                                .clickable {
+                                    onOverrideColorFamily(current.sourceUri, family.id)
+                                    showColorPicker = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(parseHexColor(family.hex))
+                                    .border(0.5.dp, colors.borderStrong, CircleShape)
+                            )
+                            Text(
+                                text = family.name,
+                                color = if (selected) colors.primaryButtonText else colors.textPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
+                            )
                         }
                     }
                 }

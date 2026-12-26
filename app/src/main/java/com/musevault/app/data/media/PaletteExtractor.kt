@@ -26,12 +26,12 @@ object PaletteExtractor {
     suspend fun extractFromUri(context: Context, uri: Uri): PaletteResult {
         val bitmap = withContext(Dispatchers.IO) {
             runCatching { decodeSampledFromUri(context, uri, maxDim = 320) }.getOrNull()
-        } ?: return PaletteResult(FALLBACK_PALETTE, "mono", dHash = null)
+        } ?: return PaletteResult(FALLBACK_PALETTE, "gray", dHash = null)
 
         return try {
             withContext(Dispatchers.Default) {
                 runCatching { extractFromBitmap(bitmap) }
-                    .getOrDefault(PaletteResult(FALLBACK_PALETTE, "mono", dHash = null))
+                    .getOrDefault(PaletteResult(FALLBACK_PALETTE, "gray", dHash = null))
             }
         } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
@@ -44,12 +44,12 @@ object PaletteExtractor {
                 val file = File(filePath)
                 if (!file.exists()) null else decodeSampledFromFile(file, maxDim = 320)
             }.getOrNull()
-        } ?: return PaletteResult(FALLBACK_PALETTE, "mono", dHash = null)
+        } ?: return PaletteResult(FALLBACK_PALETTE, "gray", dHash = null)
 
         return try {
             withContext(Dispatchers.Default) {
                 runCatching { extractFromBitmap(bitmap) }
-                    .getOrDefault(PaletteResult(FALLBACK_PALETTE, "mono", dHash = null))
+                    .getOrDefault(PaletteResult(FALLBACK_PALETTE, "gray", dHash = null))
             }
         } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
@@ -164,22 +164,24 @@ object PaletteExtractor {
         return (r * 77 + g * 150 + b * 29) ushr 8
     }
 
+    private val NEUTRAL_BUCKETS = setOf("white", "gray", "black")
+
     /**
-     * 基于 Palette.swatches 的像素占比（population）加权聚合与显著色块保护：
-     * 1. 黑白灰（mono）要求中性色占比 >= 78%，且不存在 >= 4% 像素占比的高饱和显著色块（S >= 0.42, V >= 0.25），
-     *    防止大面积灰白背景上的明黄路障/红苹果等被误归入「黑白灰」。
-     * 2. 有彩色桶按 population × (0.35 + 1.45 × S × V) 加权竞争，避免低占比暗部噪点主导。
-     * 3. 若获胜桶为莫兰迪蓝（morandi），额外校验高饱和冷/紫调（H in 185..320, S > 0.58）占比 < 18%，
-     *    防止高饱和星空/霓虹蓝/偏紫霞光混入「莫兰迪蓝」。
+     * 基于 Palette.swatches 的像素占比（population）加权聚合与显著色块保护（12 色客观检索）：
+     * 1. 中性色（white/gray/black）要求中性色总占比 >= 78%、有彩色总占比 < 22%，且不存在 >= 4% 像素占比的
+     *    高饱和显著色块（S >= 0.42, V >= 0.25），避免灰白背景上的明黄路障/红苹果被误归入中性色；
+     *    满足时按白/灰/黑各自占比选出主导中性色。
+     * 2. 有彩色（red/orange/yellow/green/cyan/blue/purple/pink/brown）按 population × (0.35 + 1.45 × S × V)
+     *    加权竞争，返回得分最高者（无 "other" 兜底）。
      */
     internal fun classifySwatches(swatches: List<Palette.Swatch>): String {
         val totalPopulation = swatches.sumOf { it.population.toLong() }
-        if (totalPopulation <= 0L) return "mono"
+        if (totalPopulation <= 0L) return "gray"
 
         val hsv = FloatArray(3)
         var neutralShare = 0.0
         var vividAccentShare = 0.0
-        var highSatCoolShare = 0.0
+        val neutralScores = mutableMapOf<String, Double>()
         val chromaticScores = mutableMapOf<String, Double>()
 
         for (swatch in swatches) {
@@ -190,14 +192,12 @@ object PaletteExtractor {
             val value = hsv[2]
 
             val bucket = classifyHsv(hue, sat, value)
-            if (bucket == "mono") {
+            if (bucket in NEUTRAL_BUCKETS) {
                 neutralShare += share
+                neutralScores[bucket] = (neutralScores[bucket] ?: 0.0) + share
             } else {
                 if (sat >= 0.42f && value >= 0.25f) {
                     vividAccentShare += share
-                }
-                if (hue in 185f..320f && sat > 0.58f && value >= 0.16f) {
-                    highSatCoolShare += share
                 }
                 val chromaSalience = 0.35 + 1.45 * sat.toDouble() * value.toDouble()
                 chromaticScores[bucket] = (chromaticScores[bucket] ?: 0.0) + share * chromaSalience
@@ -206,24 +206,30 @@ object PaletteExtractor {
 
         val chromaticShare = 1.0 - neutralShare
         if (neutralShare >= 0.78 && vividAccentShare < 0.04 && chromaticShare < 0.22) {
-            return "mono"
+            return neutralScores.maxByOrNull { it.value }?.key ?: "gray"
         }
 
-        val winner = chromaticScores.maxByOrNull { it.value }?.key ?: return "mono"
-        if (winner == "morandi" && highSatCoolShare >= 0.18) {
-            return "other"
-        }
-        return winner
+        return chromaticScores.maxByOrNull { it.value }?.key
+            ?: neutralScores.maxByOrNull { it.value }?.key
+            ?: "gray"
     }
 
     /**
-     * 校准后的单色 HSV 分桶规则（无色相重叠，严控中性色与莫兰迪蓝边界）：
-     * - mono（黑白灰）：S < 0.14，或极暗 V < 0.10，或极亮近白 V > 0.95 && S < 0.18
-     * - crimson（赤红）：H < 18 或 H >= 338，S >= 0.22，V in 0.16..0.92
-     * - amber（琥珀黄）：H in 18..62，S >= 0.18，V in 0.22..0.95
-     * - pine（墨绿）：H in 75..172，S >= 0.14，V in 0.14..0.85
-     * - morandi（莫兰迪蓝）：H in 188..238，S in 0.14..0.52（防高饱和星空/霓虹蓝），V in 0.22..0.78（防极暗/过曝）
-     * - other（复合/非精选色系）：其余高饱和冷蓝、偏紫霞光或过渡色相，避免硬塞污染既有色系
+     * 12 色客观 HSV 无重叠分桶规则（覆盖全 [0,360) × [0,1] × [0,1]，无 "other" 兜底）：
+     * - 中性色（3）：
+     *   - black（黑）：V < 0.16，或 (S < 0.14 && V < 0.28)
+     *   - white（白）：(S < 0.14 && V >= 0.80)，或 (S < 0.18 && V >= 0.92)
+     *   - gray（灰）：S < 0.14 && V in [0.28, 0.80)
+     * - 有彩色（9，S >= 0.14 && V >= 0.16）：
+     *   - brown（棕）：H in [12, 50) && V < 0.58（橙/黄色相低明度区间）
+     *   - pink（粉）：(H < 15 || H >= 305) && V >= 0.68 && S <= 0.58，或 H in [315, 345) && V >= 0.58 && S <= 0.68
+     *   - red（红）：H < 15 || H >= 330
+     *   - orange（橙）：H in [15, 42)
+     *   - yellow（黄）：H in [42, 70)
+     *   - green（绿）：H in [70, 162)
+     *   - cyan（青）：H in [162, 200)
+     *   - blue（蓝）：H in [200, 258)
+     *   - purple（紫）：H in [258, 330)
      */
     fun classifyColorFamily(colorInt: Int): String {
         val hsv = FloatArray(3)
@@ -231,16 +237,33 @@ object PaletteExtractor {
         return classifyHsv(hsv[0], hsv[1], hsv[2])
     }
 
-    private fun classifyHsv(hue: Float, sat: Float, value: Float): String {
-        if (sat < 0.14f || value < 0.10f || (value > 0.95f && sat < 0.18f)) {
-            return "mono"
+    internal fun classifyHsv(hue: Float, sat: Float, value: Float): String {
+        val h = ((hue % 360f) + 360f) % 360f
+        if (value < 0.16f) return "black"
+        if (sat < 0.14f) {
+            return when {
+                value < 0.28f -> "black"
+                value >= 0.80f -> "white"
+                else -> "gray"
+            }
         }
+        if (value >= 0.92f && sat < 0.18f) return "white"
+
+        if (h >= 12f && h < 50f && value < 0.58f) return "brown"
+        if (((h < 15f || h >= 305f) && value >= 0.68f && sat <= 0.58f) ||
+            (h >= 315f && h < 345f && value >= 0.58f && sat <= 0.68f)
+        ) {
+            return "pink"
+        }
+
         return when {
-            (hue < 18f || hue >= 338f) && sat >= 0.22f && value in 0.16f..0.92f -> "crimson"
-            hue in 18f..62f && sat >= 0.18f && value in 0.22f..0.95f -> "amber"
-            hue in 75f..172f && sat >= 0.14f && value in 0.14f..0.85f -> "pine"
-            hue in 188f..238f && sat in 0.14f..0.52f && value in 0.22f..0.78f -> "morandi"
-            else -> "other"
+            h < 15f || h >= 330f -> "red"
+            h < 42f -> "orange"
+            h < 70f -> "yellow"
+            h < 162f -> "green"
+            h < 200f -> "cyan"
+            h < 258f -> "blue"
+            else -> "purple"
         }
     }
 

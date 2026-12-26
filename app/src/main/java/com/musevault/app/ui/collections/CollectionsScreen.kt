@@ -275,66 +275,57 @@ fun CollectionsScreen(
                     )
                 }
             } else {
+                // Scheme A: 3-column compact color dot cards (only non-empty colors)
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    nonEmptyColorFamilies.forEach { (family, count) ->
+                    nonEmptyColorFamilies.chunked(3).forEach { rowItems ->
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(colors.surface)
-                                .border(1.dp, colors.border, RoundedCornerShape(8.dp))
-                                .clickable { onOpenColorFamily(family.id) }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
+                            rowItems.forEach { (family, count) ->
+                                Row(
                                     modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(parseHexColor(family.hex))
-                                        .border(1.dp, colors.borderStrong, RoundedCornerShape(4.dp))
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.surface)
+                                        .border(1.dp, colors.border, RoundedCornerShape(8.dp))
+                                        .clickable { onOpenColorFamily(family.id) }
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(parseHexColor(family.hex))
+                                                .border(0.5.dp, colors.borderStrong, CircleShape)
+                                        )
+                                        Text(
+                                            text = family.name,
+                                            color = colors.textPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
                                     Text(
-                                        text = family.name,
-                                        color = colors.textPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Text(
-                                        text = family.desc,
+                                        text = count.toString(),
                                         color = colors.textMuted,
                                         fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        fontFamily = FontFamily.Monospace
                                     )
                                 }
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = count.toString(),
-                                    color = colors.textSecondary,
-                                    fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = colors.textMuted,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                            repeat(3 - rowItems.size) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }

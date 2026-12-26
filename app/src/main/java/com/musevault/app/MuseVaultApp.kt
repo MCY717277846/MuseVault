@@ -274,6 +274,11 @@ fun MuseVaultApp(
                         onUpdateNote = viewModel::updateNote,
                         onUpdateTitle = viewModel::updateTitle,
                         onUpdateCollection = viewModel::updateCollection,
+                        onUpdateColorFamily = viewModel::updateColorFamily,
+                        onOpenSameColor = { colorId ->
+                            detailPhotoIdsSnapshot = emptyList()
+                            viewModel.openColorFromDetail(colorId)
+                        },
                         onDeletePhoto = { photo ->
                             detailPhotoIdsSnapshot = detailPhotoIdsSnapshot.filterNot { it == photo.id }
                             viewModel.deletePhoto(photo)
@@ -290,6 +295,7 @@ fun MuseVaultApp(
                     existingTags = availableTags,
                     customCollections = customCollections,
                     onSelectIndex = viewModel::selectImportIndex,
+                    onOverrideColorFamily = viewModel::overridePendingImportColor,
                     onCreateCollection = viewModel::createCollection,
                     onDismiss = viewModel::dismissImport,
                     onConfirmBatchImport = viewModel::confirmBatchImport

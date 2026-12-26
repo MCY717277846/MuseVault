@@ -105,6 +105,8 @@ fun DetailScreen(
     onUpdateNote: (String, String) -> Unit,
     onUpdateTitle: (String, String) -> Unit,
     onUpdateCollection: (String, String) -> Unit,
+    onUpdateColorFamily: (String, String) -> Unit,
+    onOpenSameColor: (String) -> Unit,
     onDeletePhoto: (PhotoEntity) -> Unit,
     onShowToast: (String, String) -> Unit
 ) {
@@ -137,6 +139,7 @@ fun DetailScreen(
     var moreMenuOpen by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showCollectionDialog by remember { mutableStateOf(false) }
+    var showColorDialog by remember { mutableStateOf(false) }
     var showExifDialog by remember { mutableStateOf(false) }
 
     // Editing states decoupled cleanly from HorizontalPager page switches
@@ -619,6 +622,30 @@ fun DetailScreen(
                                     fontSize = 12.sp
                                 )
                             }
+                            val currentColorInfo = MuseVaultConstants.colorFamilyById(currentPhoto.colorFamily)
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(colors.subtleBg)
+                                    .border(1.dp, colors.border, RoundedCornerShape(999.dp))
+                                    .clickable { showColorDialog = true }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(parseHexColor(currentColorInfo?.hex ?: "#8A8A8A"))
+                                        .border(0.5.dp, colors.borderStrong, CircleShape)
+                                )
+                                Text(
+                                    text = "主色：${currentColorInfo?.name ?: "灰"}",
+                                    color = colors.textMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
 
                         // Inline Tag Adder (Room existing tags + lightweight local rule suggestions)
@@ -1023,6 +1050,84 @@ fun DetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showExifDialog = false }) {
+                    Text("关闭", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    // Primary Color Override & Same-Color Jump Dialog (v1.1.5)
+    if (showColorDialog) {
+        val currentColorInfo = MuseVaultConstants.colorFamilyById(currentPhoto.colorFamily)
+        AlertDialog(
+            onDismissRequest = { showColorDialog = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            title = { Text("主色归属", fontSize = 16.sp, fontWeight = FontWeight.Medium) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "点击可手动调整主色（不影响原图与 5 色卡）",
+                        color = colors.textMuted,
+                        fontSize = 12.sp
+                    )
+                    MuseVaultConstants.COLOR_FAMILIES.chunked(4).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowItems.forEach { family ->
+                                val selected = currentPhoto.colorFamily == family.id
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) colors.primaryButtonBg else colors.subtleBg)
+                                        .border(
+                                            1.dp,
+                                            if (selected) colors.primaryButtonBg else colors.border,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable {
+                                            onUpdateColorFamily(currentPhoto.id, family.id)
+                                            showColorDialog = false
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(parseHexColor(family.hex))
+                                            .border(0.5.dp, colors.borderStrong, CircleShape)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = family.name,
+                                        color = if (selected) colors.primaryButtonText else colors.textPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (currentColorInfo != null) {
+                    TextButton(onClick = {
+                        showColorDialog = false
+                        onOpenSameColor(currentColorInfo.id)
+                    }) {
+                        Text("查看同色照片", color = colors.textPrimary, fontWeight = FontWeight.Medium)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showColorDialog = false }) {
                     Text("关闭", color = colors.textSecondary)
                 }
             }
