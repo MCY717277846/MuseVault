@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -80,21 +81,21 @@ fun QuickImportSheet(
     val current = batch.currentItem
     val isBatch = batch.items.size > 1
 
-    var applyToAll by remember(batch.items.size) { mutableStateOf(true) }
+    var applyToAll by remember(batch.batchId) { mutableStateOf(true) }
 
     // Shared batch metadata (no forced default tags)
-    var sharedTags by remember(batch.items.firstOrNull()?.sourceUri) { mutableStateOf(emptySet<String>()) }
-    var sharedCollection by remember(batch.items.firstOrNull()?.sourceUri) { mutableStateOf("") }
-    var sharedNote by remember(batch.items.firstOrNull()?.sourceUri) { mutableStateOf("") }
+    var sharedTags by remember(batch.batchId) { mutableStateOf(emptySet<String>()) }
+    var sharedCollection by remember(batch.batchId) { mutableStateOf("") }
+    var sharedNote by remember(batch.batchId) { mutableStateOf("") }
 
     // Per-URI metadata when user turns off "applyToAll"
-    val perUriTags = remember(batch.items.firstOrNull()?.sourceUri) { mutableStateMapOf<Uri, Set<String>>() }
-    val perUriCollection = remember(batch.items.firstOrNull()?.sourceUri) { mutableStateMapOf<Uri, String>() }
-    val perUriNote = remember(batch.items.firstOrNull()?.sourceUri) { mutableStateMapOf<Uri, String>() }
+    val perUriTags = remember(batch.batchId) { mutableStateMapOf<Uri, Set<String>>() }
+    val perUriCollection = remember(batch.batchId) { mutableStateMapOf<Uri, String>() }
+    val perUriNote = remember(batch.batchId) { mutableStateMapOf<Uri, String>() }
 
-    var customTagInput by remember { mutableStateOf("") }
-    var showNewCollectionInput by remember { mutableStateOf(false) }
-    var newCollectionInput by remember { mutableStateOf("") }
+    var customTagInput by remember(batch.batchId) { mutableStateOf("") }
+    var showNewCollectionInput by remember(batch.batchId) { mutableStateOf(false) }
+    var newCollectionInput by remember(batch.batchId) { mutableStateOf("") }
 
     val activeTags = if (applyToAll) sharedTags else (perUriTags[current.sourceUri] ?: emptySet())
     val activeCollection = if (applyToAll) sharedCollection else (perUriCollection[current.sourceUri] ?: "")
@@ -483,7 +484,7 @@ fun QuickImportSheet(
 
             Spacer(Modifier.height(16.dp))
 
-            // Inspiration Note Input
+            // Inspiration Note Input (multiline, 240-char limit aligned with DetailScreen)
             Text(text = "灵感随笔", color = colors.textSecondary, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
             Box(
@@ -492,22 +493,30 @@ fun QuickImportSheet(
                     .clip(RoundedCornerShape(10.dp))
                     .background(colors.background)
                     .border(1.dp, colors.border, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 if (activeNote.isEmpty()) {
                     Text(
                         text = "记下一瞬间的光影、构图或情绪参考…",
                         color = colors.textMuted,
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp
                     )
                 }
                 BasicTextField(
                     value = activeNote,
-                    onValueChange = { if (it.length <= 160) updateActiveNote(it) },
-                    singleLine = true,
-                    textStyle = TextStyle(color = colors.textPrimary, fontSize = 13.sp),
+                    onValueChange = { if (it.length <= 240) updateActiveNote(it) },
+                    singleLine = false,
+                    maxLines = 5,
+                    textStyle = TextStyle(
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp
+                    ),
                     cursorBrush = SolidColor(colors.textPrimary),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp, max = 120.dp)
                 )
             }
 

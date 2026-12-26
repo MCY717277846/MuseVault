@@ -87,6 +87,7 @@ fun ToastOverlay(
                             .size(8.dp)
                             .clip(CircleShape)
                             .background(dotColor)
+                            .border(0.5.dp, colors.borderStrong, CircleShape)
                     )
                     Text(
                         text = toast.text,

@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import kotlin.math.roundToInt
 
 data class ExifMetadata(
@@ -52,7 +53,7 @@ object ExifReader {
             val formatted = if (fNumber % 1.0 == 0.0) {
                 fNumber.toInt().toString()
             } else {
-                String.format("%.1f", fNumber)
+                String.format(Locale.US, "%.1f", fNumber)
             }
             parts.add("f/$formatted")
         }
@@ -64,7 +65,7 @@ object ExifReader {
                 val denom = (1.0 / exposureTime).roundToInt().coerceAtLeast(1)
                 "1/${denom}s"
             } else {
-                String.format("%.1fs", exposureTime).removeSuffix(".0s") +
+                String.format(Locale.US, "%.1fs", exposureTime).removeSuffix(".0s") +
                     if (exposureTime % 1.0 == 0.0) "s" else ""
             }
             parts.add(shutter)

@@ -397,6 +397,11 @@ fun DetailScreen(
                     .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                     .background(colors.drawer)
                     .border(1.dp, colors.border, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
                     .navigationBarsPadding()
                     .animateContentSize()
                     .padding(horizontal = 18.dp)
